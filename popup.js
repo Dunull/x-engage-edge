@@ -9,7 +9,7 @@ const DEFAULTS = {
   aiBaseUrl: 'https://api.openai.com/v1',
   aiOllamaUrl: 'http://127.0.0.1:11434/api/generate',
   aiOllamaModel: 'qwen2.5:3b',
-  aiSysPrompt: '你是 X 上的普通用户。按照用户指令生成自然、具体、可直接发布的候选回复；只输出候选回复正文，不要解释。',
+  aiSysPrompt: '你是社交平台上的普通网友，用简体中文随口回一句评论。只输出这一句评论本身，最多{max}个字，口语化、像跟朋友聊天，不要引号、不要表情、不要话题标签、不要句末句号。',
   aiPromptTemplates: [
     { id: 'default', name: '默认评论', prompt: '[推文内容]\n\n为我生成针对该推文的{count}条评论，每条评论用代码块包裹' },
     { id: 'short', name: '短评（15字内）', prompt: '[推文内容]\n\n生成{count}条15字以内的口语短评，每条用代码块包裹' },
@@ -19,9 +19,9 @@ const DEFAULTS = {
   aiSelectedPromptId: 'default',
   aiTemporaryChat: true,
   aiReplyCount: 5,
+  uiFontScale: 1.2,
   autoLike: false,
   autoReplyDraft: false,
-  autoReplyFull: false,
   dailyLikeLimit: 100,
   chineseOnly: true,
   afterReplyLikeWaitMinMs: 2000,
@@ -39,7 +39,6 @@ const DEFAULTS = {
   ownHandles: '',
   followTarget: '',
   autoFollow: false,
-  autoFollowFull: false,
   leaderboardEnabled: true,
   leaderboardCount: 10,
   themeMode: 'system',
@@ -55,10 +54,28 @@ let saveQueue = Promise.resolve();
 let activeSettingsSaves = 0;
 let saveErrorMessage = '';
 let followCooldownUntil = 0;
+let pageAutomationStatus = { autoReplyFull: false, autoFollowFull: false };
+let pageAutomationTabId = null;
+let pageAutomationAvailable = false;
 const autoSaveTimers = new Map();
+const POPUP_FONT_SIZES = [8, 9, 10, 11, 12, 13, 16, 18, 21];
 const darkScheme = window.matchMedia?.('(prefers-color-scheme: dark)') || null;
 
 const $ = (id) => document.getElementById(id);
+
+function normalizedFontScale(value = settings.uiFontScale) {
+  const scale = Number(value);
+  return [1, 1.1, 1.2, 1.3, 1.4].includes(scale) ? scale : 1.2;
+}
+
+function applyPopupFontScale(value = settings.uiFontScale) {
+  const scale = normalizedFontScale(value);
+  document.documentElement.style.setProperty('--xee-font-scale', String(scale));
+  for (const size of POPUP_FONT_SIZES) {
+    const variable = `--xee-font-size-${String(size).replace('.', '-')}px`;
+    document.documentElement.style.setProperty(variable, `${Math.round(size * scale * 10) / 10}px`);
+  }
+}
 
 function parseFollowTargets(value) {
   return Array.from(new Set(String(value || '').normalize('NFKC').split(/[,;\n]+/u)
@@ -100,13 +117,36 @@ function renderFollowCooldown() {
   }
 }
 
+function updatePageAutomationUi() {
+  const controls = [
+    ['auto-follow-full', 'autoFollowFull', 'overview-auto-follow-full'],
+    ['auto-reply-full', 'autoReplyFull', 'overview-auto-reply-full'],
+  ];
+  for (const [id, feature, statusId] of controls) {
+    const enabled = Boolean(pageAutomationStatus[feature]);
+    const button = $(id);
+    if (button) {
+      button.textContent = enabled ? '停止' : '启用';
+      button.dataset.state = enabled ? 'enabled' : 'disabled';
+      button.setAttribute('aria-pressed', String(enabled));
+      button.disabled = !pageAutomationAvailable || button.dataset.busy === 'true';
+      button.title = pageAutomationAvailable
+        ? `${enabled ? '停止' : '启用'}当前标签页的${feature === 'autoFollowFull' ? '全自动关注' : '全自动回复'}`
+        : '请在已加载 X Engage Edge 的 X 页面使用';
+    }
+    const status = $(statusId);
+    if (status) {
+      status.textContent = enabled ? '开启' : '关闭';
+      status.dataset.state = enabled ? 'enabled' : 'disabled';
+    }
+  }
+}
+
 function updateOverviewStatus() {
   const flags = [
     ['overview-auto-like', settings.autoLike],
     ['overview-auto-draft', settings.autoReplyDraft],
     ['overview-auto-follow', settings.autoFollow],
-    ['overview-auto-follow-full', settings.autoFollowFull],
-    ['overview-auto-reply-full', settings.autoReplyFull],
     ['overview-leaderboard', settings.leaderboardEnabled],
   ];
   for (const [id, enabled] of flags) {
@@ -122,6 +162,8 @@ function updateOverviewStatus() {
   const provider = $('overview-ai-provider');
   if (provider) provider.textContent = providers[settings.aiProvider] || '未配置';
   applyPopupTheme(settings.themeMode || 'system');
+  applyPopupFontScale(settings.uiFontScale);
+  updatePageAutomationUi();
   renderFollowCooldown();
 }
 
@@ -145,6 +187,39 @@ function setHeaderStatus(state, label) {
 async function activeTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   return tab || null;
+}
+
+function isXPage(tab) {
+  try { return ['x.com', 'www.x.com', 'pro.x.com'].includes(new URL(tab?.url || '').hostname); }
+  catch (_) { return false; }
+}
+
+let pageAutomationRefreshSeq = 0;
+async function refreshPageAutomationStatus(tab = null) {
+  const target = tab || await activeTab();
+  const refreshId = ++pageAutomationRefreshSeq;
+  pageAutomationStatus = { autoReplyFull: false, autoFollowFull: false };
+  pageAutomationAvailable = false;
+  pageAutomationTabId = isXPage(target) ? target.id : null;
+  updatePageAutomationUi();
+  if (!pageAutomationTabId) return pageAutomationStatus;
+  try {
+    const response = await chrome.tabs.sendMessage(target.id, { type: 'XEE_PAGE_AUTOMATION_GET' });
+    if (refreshId !== pageAutomationRefreshSeq) return pageAutomationStatus;
+    if (!response?.ok) throw new Error(response?.error || '无法读取本页自动化状态');
+    pageAutomationStatus = {
+      autoReplyFull: response.status?.autoReplyFull === true,
+      autoFollowFull: response.status?.autoFollowFull === true,
+    };
+    pageAutomationAvailable = true;
+  } catch (_) {
+    if (refreshId !== pageAutomationRefreshSeq) return pageAutomationStatus;
+    pageAutomationAvailable = false;
+  }
+  updatePageAutomationUi();
+  $('follow-target-warning').hidden = hasFollowTargets($('follow-target')?.value || settings.followTarget)
+    || !($('auto-follow')?.checked || pageAutomationStatus.autoFollowFull);
+  return pageAutomationStatus;
 }
 
 async function loadSettings() {
@@ -188,8 +263,6 @@ function fillForm() {
   setValue('temporary-chat', settings.aiTemporaryChat);
   setValue('auto-like', settings.autoLike);
   setValue('auto-draft', settings.autoReplyDraft);
-  setValue('auto-reply-full', settings.autoReplyFull);
-  setValue('auto-follow-full', settings.autoFollowFull);
   setValue('chinese-only', settings.chineseOnly);
   setValue('daily-like-limit', settings.dailyLikeLimit);
   setValue('own-handles', settings.ownHandles);
@@ -210,13 +283,14 @@ function fillForm() {
   setValue('leaderboard-enabled', settings.leaderboardEnabled);
   setValue('leaderboard-count', settings.leaderboardCount);
   setValue('theme-mode', settings.themeMode || 'system');
+  setValue('font-scale', normalizedFontScale(settings.uiFontScale));
   setValue('trending-threshold', settings.trending);
   setValue('viral-threshold', settings.viral);
   setValue('low-velocity-threshold', settings.lowVelocityThreshold);
   setValue('badge-style', settings.badgeStyle);
   setValue('show-bookmarks', settings.showBookmarkCount);
   updateKeyState();
-  $('follow-target-warning').hidden = !((settings.autoFollow || settings.autoFollowFull) && !hasFollowTargets(settings.followTarget));
+  $('follow-target-warning').hidden = !((settings.autoFollow || pageAutomationStatus.autoFollowFull) && !hasFollowTargets(settings.followTarget));
   renderTemplatePicker();
   updateProviderFields();
   updateOverviewStatus();
@@ -418,7 +492,6 @@ function buildAutomationPatch() {
   return {
     autoLike: $('auto-like').checked,
     autoReplyDraft: $('auto-draft').checked,
-    autoReplyFull: $('auto-reply-full').checked,
     chineseOnly: $('chinese-only').checked,
     dailyLikeLimit: Math.max(1, Math.min(2000, number('daily-like-limit', 100))),
     ownHandles: $('own-handles').value.trim(),
@@ -434,7 +507,6 @@ function buildAutomationPatch() {
     humanIdleMinMs: Math.max(10, seconds('human-idle-min', 300000)),
     humanIdleMaxMs: Math.max(10, seconds('human-idle-max', 600000)),
     autoFollow: $('auto-follow').checked,
-    autoFollowFull: $('auto-follow-full').checked,
     followTarget: $('follow-target').value.trim(),
     followIntervalMs: Math.max(10, Math.min(3600000, seconds('follow-interval', 60000))),
   };
@@ -449,6 +521,7 @@ function buildBadgePatch() {
   const lowVelocityValue = rawLowVelocity === '' ? 20 : Number(rawLowVelocity);
   return {
     themeMode: $('theme-mode').value,
+    uiFontScale: normalizedFontScale($('font-scale').value),
     leaderboardEnabled: $('leaderboard-enabled').checked,
     leaderboardCount: Math.max(5, Math.min(20, Number($('leaderboard-count').value) || 10)),
     trending: Math.max(1, number('trending-threshold', 1000)),
@@ -494,19 +567,18 @@ async function flushAutoSave(group) {
 
   let patch = buildAutoSavePatch(group);
   saveErrorMessage = '';
-  if (group === 'automation' && (patch.autoFollow || patch.autoFollowFull) && !hasFollowTargets(patch.followTarget)) {
-    patch = { ...patch, autoFollow: false, autoFollowFull: false };
+  if (group === 'automation' && patch.autoFollow && !hasFollowTargets(patch.followTarget)) {
+    patch = { ...patch, autoFollow: false };
     $('auto-follow').checked = false;
-    $('auto-follow-full').checked = false;
     $('follow-target-warning').hidden = false;
-    showAutomationFeedback('关注匹配字符为空，已关闭自动关注。');
+    showAutomationFeedback('关注匹配字符为空，已关闭基础自动关注。');
   }
   updateSaveIndicator();
   try {
     await savePatch(patch);
     if (group === 'ai') updateKeyState();
     if (group === 'automation') {
-      $('follow-target-warning').hidden = !((settings.autoFollow || settings.autoFollowFull) && !hasFollowTargets(settings.followTarget));
+      $('follow-target-warning').hidden = !((settings.autoFollow || pageAutomationStatus.autoFollowFull) && !hasFollowTargets(settings.followTarget));
     }
     saveErrorMessage = '';
   } catch (error) {
@@ -545,33 +617,29 @@ function onSettingChanged(id, group, immediate) {
     applyPopupTheme(settings.themeMode);
     updateOverviewStatus();
   }
+  if (id === 'font-scale') {
+    settings.uiFontScale = normalizedFontScale($('font-scale').value);
+    applyPopupFontScale(settings.uiFontScale);
+  }
   if (id === 'ai-key') {
     pendingClearKey = !$('ai-key').value.trim() && Boolean(settings.aiApiKey);
     updateKeyState();
   }
-  if (id === 'follow-target') {
-    $('follow-target-warning').hidden = hasFollowTargets($('follow-target').value)
-      || !($('auto-follow').checked || $('auto-follow-full').checked);
+  if (id === 'auto-follow' && $('auto-follow').checked && !hasFollowTargets($('follow-target').value)) {
+    $('auto-follow').checked = false;
+    showAutomationFeedback('请先填写至少一个关注匹配字符，再开启自动关注。');
   }
-  if (id === 'auto-follow' || id === 'auto-follow-full') {
-    const selectedToggle = id === 'auto-follow' ? $('auto-follow') : $('auto-follow-full');
-    if (selectedToggle.checked && !hasFollowTargets($('follow-target').value)) {
-      selectedToggle.checked = false;
-      $('follow-target-warning').hidden = false;
-      if (id === 'auto-follow-full') showOverviewFeedback('请先在「自动化」设置中填写关注匹配字符，再开启全自动关注。');
-      else showAutomationFeedback('请先填写至少一个关注匹配字符，再开启自动关注。');
-    } else {
-      $('follow-target-warning').hidden = hasFollowTargets($('follow-target').value)
-        || !($('auto-follow').checked || $('auto-follow-full').checked);
-    }
+  if (id === 'follow-target' || id === 'auto-follow') {
+    $('follow-target-warning').hidden = hasFollowTargets($('follow-target').value)
+      || !($('auto-follow').checked || pageAutomationStatus.autoFollowFull);
   }
   scheduleAutoSave(group, immediate);
 }
 
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat'],
-  automation: ['auto-like', 'auto-draft', 'auto-reply-full', 'chinese-only', 'daily-like-limit', 'own-handles', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'auto-follow-full', 'follow-target', 'follow-interval'],
-  display: ['theme-mode', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'badge-style', 'show-bookmarks'],
+  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'own-handles', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-target', 'follow-interval'],
+  display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'badge-style', 'show-bookmarks'],
 };
 
 for (const [group, ids] of Object.entries(AUTO_SAVE_GROUPS)) {
@@ -582,6 +650,43 @@ for (const [group, ids] of Object.entries(AUTO_SAVE_GROUPS)) {
     if (!immediateOnChange) element.addEventListener('input', () => onSettingChanged(id, group, false));
     element.addEventListener('change', () => onSettingChanged(id, group, true));
   }
+}
+
+async function togglePageAutomation(feature, button) {
+  const label = feature === 'autoFollowFull' ? '全自动关注' : '全自动回复';
+  if (!button || button.disabled) return;
+  button.dataset.busy = 'true';
+  updatePageAutomationUi();
+  try {
+    const tab = await activeTab();
+    if (!isXPage(tab) || !tab.id) throw new Error('请先在当前标签页打开 X。');
+    if (tab.id !== pageAutomationTabId || !pageAutomationAvailable) {
+      await refreshPageAutomationStatus(tab);
+    }
+    if (!pageAutomationAvailable) throw new Error('当前 X 页面尚未就绪，请刷新页面后重试。');
+    const response = await chrome.tabs.sendMessage(tab.id, { type: 'XEE_PAGE_AUTOMATION_TOGGLE', feature });
+    if (!response?.ok) throw new Error(response?.error || `${label}操作失败。`);
+    if (pageAutomationTabId === tab.id) {
+      pageAutomationStatus = {
+        autoReplyFull: response.status?.autoReplyFull === true,
+        autoFollowFull: response.status?.autoFollowFull === true,
+      };
+      pageAutomationAvailable = true;
+      updatePageAutomationUi();
+      $('follow-target-warning').hidden = hasFollowTargets($('follow-target')?.value || settings.followTarget)
+        || !($('auto-follow')?.checked || pageAutomationStatus.autoFollowFull);
+      showOverviewFeedback(`${label}已在当前标签页${pageAutomationStatus[feature] ? '启用' : '停止'}。`, 'success');
+    }
+  } catch (error) {
+    showOverviewFeedback(error?.message || `${label}操作失败。`, 'error');
+  } finally {
+    delete button.dataset.busy;
+    updatePageAutomationUi();
+  }
+}
+
+for (const [id, feature] of [['auto-follow-full', 'autoFollowFull'], ['auto-reply-full', 'autoReplyFull']]) {
+  $(id).addEventListener('click', (event) => void togglePageAutomation(feature, event.currentTarget));
 }
 
 async function refreshStatus() {
@@ -597,8 +702,9 @@ async function refreshStatus() {
     $('last-request').textContent = status.lastAiReq || '尚无记录';
     $('last-response').textContent = status.lastAiResp || '尚无记录';
     const tab = await activeTab();
-    if (/^https:\/\/(?:www\.)?(?:x\.com|pro\.x\.com)\//i.test(tab?.url || '')) setHeaderStatus('ready', 'X 页面');
+    if (isXPage(tab)) setHeaderStatus('ready', 'X 页面');
     else setHeaderStatus('', '未在 X');
+    await refreshPageAutomationStatus(tab);
     return status;
   } catch (_) {
     setHeaderStatus('error', '离线');

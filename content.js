@@ -16,7 +16,7 @@
     aiBaseUrl: 'https://api.openai.com/v1',
     aiOllamaUrl: 'http://127.0.0.1:11434/api/generate',
     aiOllamaModel: 'qwen2.5:3b',
-    aiSysPrompt: '你是 X 上的普通用户。按照用户指令生成自然、具体、可直接发布的候选回复；只输出候选回复正文，不要解释。',
+    aiSysPrompt: '你是社交平台上的普通网友，用简体中文随口回一句评论。只输出这一句评论本身，最多{max}个字，口语化、像跟朋友聊天，不要引号、不要表情、不要话题标签、不要句末句号。',
     aiPromptTemplates: [
       { id: 'default', name: '默认评论', prompt: '[推文内容]\n\n为我生成针对该推文的{count}条评论，每条评论用代码块包裹' },
       { id: 'short', name: '短评（15字内）', prompt: '[推文内容]\n\n生成{count}条15字以内的口语短评，每条用代码块包裹' },
@@ -27,9 +27,9 @@
     aiTemporaryChat: true,
     aiReplyCount: 5,
     maxChars: 15,
+    uiFontScale: 1.2,
     autoLike: false,
     autoReplyDraft: false,
-    autoReplyFull: false,
     dailyLikeLimit: 100,
     chineseOnly: true,
     afterReplyLikeWaitMinMs: 2000,
@@ -47,13 +47,15 @@
     ownHandles: '',
     followTarget: '',
     autoFollow: false,
-    autoFollowFull: false,
     leaderboardEnabled: true,
     leaderboardCount: 10,
     themeMode: 'system',
   };
 
+  const PAGE_AUTOMATION_DEFAULTS = { autoReplyFull: false, autoFollowFull: false };
+  const CONTENT_FONT_SIZES = [9, 10, 10.5, 11, 12, 13, 14, 16, 17, 24];
   let settings = { ...SETTINGS_DEFAULTS };
+  let pageAutomation = { ...PAGE_AUTOMATION_DEFAULTS };
   const tweetDataStore = new Map();
   const articleTweetIds = new WeakMap();
   const articlesByTweetId = new Map();
@@ -93,6 +95,39 @@
     try { window.postMessage({ __xee: true, type, ...payload }, '*'); } catch (_) {}
   }
 
+  function normalizedFontScale(value = settings.uiFontScale) {
+    const scale = Number(value);
+    return [1, 1.1, 1.2, 1.3, 1.4].includes(scale) ? scale : 1.2;
+  }
+
+  function applyContentFontScale(value = settings.uiFontScale) {
+    const root = document.documentElement;
+    if (!root) return;
+    const scale = normalizedFontScale(value);
+    root.style.setProperty('--xee-font-scale', String(scale));
+    for (const size of CONTENT_FONT_SIZES) {
+      const variable = `--xee-font-size-${String(size).replace('.', '-')}px`;
+      root.style.setProperty(variable, `${Math.round(size * scale * 10) / 10}px`);
+    }
+  }
+
+  function handlePageAutomationSync(status = {}) {
+    const previous = pageAutomation;
+    pageAutomation = {
+      autoReplyFull: status?.autoReplyFull === true,
+      autoFollowFull: status?.autoFollowFull === true,
+    };
+    if (previous.autoReplyFull && !pageAutomation.autoReplyFull) {
+      const flow = readFullReplyFlow();
+      if (flow && ['opening', 'collecting', 'preparing-reply'].includes(flow.phase)) {
+        flow.phase = 'manual-review';
+        flow.lastError = '已在当前页面停止全自动回复';
+        saveFullReplyFlow(flow);
+      }
+    }
+    if (pageAutomation.autoReplyFull || pageAutomation.autoFollowFull) void automationTick();
+  }
+
   function requestBridge(type, payload = {}, timeoutMs = 30000) {
     const requestId = `xee-${Date.now()}-${++requestSeq}`;
     return new Promise((resolve) => {
@@ -116,10 +151,13 @@
     if (message.type === 'XEE_SETTINGS') {
       settings = { ...SETTINGS_DEFAULTS, ...(message.settings || {}) };
       applyContentTheme(settings.themeMode || 'system');
+      applyContentFontScale(settings.uiFontScale);
       scheduleRender();
       scheduleLeaderboardRender();
       scheduleComposerAiInjection();
       startAutomationLoop();
+    } else if (message.type === 'XEE_PAGE_AUTOMATION_SYNC') {
+      handlePageAutomationSync(message.status || {});
     } else if (message.type === 'XEE_AI_RESULT'
       || message.type === 'XEE_STATUS_RESULT'
       || message.type === 'XEE_DAILY_RESULT'
@@ -145,6 +183,7 @@
   });
 
   function requestSettings() { bridgeSend('XEE_REQUEST_SETTINGS'); }
+  function requestPageAutomation() { bridgeSend('XEE_PAGE_AUTOMATION_REQUEST'); }
 
   function applyContentTheme(mode = settings.themeMode || 'system') {
     const root = document.documentElement;
@@ -1665,6 +1704,11 @@
       .replaceAll('{max}', String(Number(settings.maxChars) || 15));
   }
 
+  function getAiSystemPrompt() {
+    return String(settings.aiSysPrompt || SETTINGS_DEFAULTS.aiSysPrompt)
+      .replaceAll('{max}', String(Number(settings.maxChars) || 15));
+  }
+
   function getTemplatePrompt(template, postText, requestedCount = settings.aiReplyCount) {
     const prompt = getTemplateText(template, requestedCount);
     const marker = '[推文内容]';
@@ -1703,9 +1747,10 @@
     if (settings.aiProvider === 'x-grok') {
       if (!window.__xeeGrok?.generate) throw new Error('Grok 模块未加载，请刷新 X 页面后重试。');
       const templatePrompt = getTemplateText(template || selectedTemplate(), count);
+      const grokPrompt = `${getAiSystemPrompt()}\n\n${templatePrompt}`;
       const grokCandidates = await window.__xeeGrok.generate({
         tweetText: postText,
-        promptTemplate: templatePrompt,
+        promptTemplate: grokPrompt,
         temporaryChat: settings.aiTemporaryChat !== false,
       });
       const limited = Array.from(grokCandidates || []).slice(0, count);
@@ -1713,7 +1758,7 @@
       return limited;
     }
     const userPrompt = getTemplatePrompt(template, postText, count);
-    const systemPrompt = String(settings.aiSysPrompt || SETTINGS_DEFAULTS.aiSysPrompt);
+    const systemPrompt = getAiSystemPrompt();
     const response = await requestBridge('XEE_AI_GENERATE', {
       payload: { sys: systemPrompt, usr: userPrompt },
     }, 60000);
@@ -1778,6 +1823,17 @@
     return String(editable?.value ?? editable?.innerText ?? editable?.textContent ?? '').replace(/\u00a0/g, ' ').trim();
   }
 
+  function isXPrefilledMentionOnly(article, editor) {
+    const handle = String(authorHandle(article) || '').replace(/^@/, '').toLocaleLowerCase();
+    const text = replyEditorText(editor).replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+    return Boolean(handle && text === `@${handle}`);
+  }
+
+  function clearXPrefilledMention(article, editor) {
+    if (!isXPrefilledMentionOnly(article, editor)) return !replyEditorText(editor);
+    return clearReplyEditor(editor);
+  }
+
   function replyEditorContains(editable, text) {
     const normalize = (value) => String(value || '').replace(/\s+/g, ' ').trim();
     return normalize(replyEditorText(editable)).includes(normalize(text));
@@ -1800,7 +1856,9 @@
         continue;
       }
       if (replyEditorContains(editor, value)) return editor;
-      if (preserveNonEmpty && replyEditorText(editor)) return null;
+      if (preserveNonEmpty && replyEditorText(editor)) {
+        if (!isXPrefilledMentionOnly(article, editor) || !clearXPrefilledMention(article, editor)) return null;
+      }
       if (insertTextIntoReply(editor, value)) {
         await wait(160 + attempt * 120);
         const current = currentReplyEditor(article, editor);
@@ -2073,7 +2131,7 @@
   } = {}) {
     const tweetId = getTweetId(article);
     if (!tweetId || !editor?.isConnected || !editorVisible(editor) || isOwnPost(article)) return false;
-    if (automatic && !settings.autoReplyDraft && !settings.autoReplyFull) return false;
+    if (automatic && !settings.autoReplyDraft && !pageAutomation.autoReplyFull) return false;
     if (automatic && doneCache.get(`${tweetId}:draft`)) return true;
     if (automatic && settings.chineseOnly && !isChinesePost(article)) return false;
 
@@ -2100,7 +2158,8 @@
 
     const currentEditor = currentReplyEditor(article, editor);
     if (!currentEditor) return false;
-    if (replyEditorText(currentEditor)) {
+    if (replyEditorText(currentEditor)
+      && (!isXPrefilledMentionOnly(article, currentEditor) || !clearXPrefilledMention(article, currentEditor))) {
       composerDraftStates.set(currentEditor, { tweetId, status: 'skipped' });
       return false;
     }
@@ -2129,17 +2188,43 @@
     activeDraftGenerations.set(tweetId, state);
 
     try {
-      const candidates = await generateCandidates(article, selectedTemplate(), 1);
+      const comments = await waitForRelevantComments(article, tweetId, 12000);
+      if (!comments.length) throw new Error('等待评论区加载超时；自动草稿未请求 AI。');
+      if (activeDraftGenerations.get(tweetId) !== state
+        || (automatic && !settings.autoReplyDraft && !pageAutomation.autoReplyFull)) {
+        state.status = 'interrupted';
+        return false;
+      }
+      const liveEditorBeforeAi = currentReplyEditor(article, latestEditor);
+      if (!liveEditorBeforeAi || (replyEditorText(liveEditorBeforeAi)
+        && !isXPrefilledMentionOnly(article, liveEditorBeforeAi))) {
+        state.status = 'interrupted';
+        return false;
+      }
+      if (!clearXPrefilledMention(article, liveEditorBeforeAi)) {
+        state.status = 'interrupted';
+        return false;
+      }
+      if (liveEditorBeforeAi !== latestEditor) {
+        if (!markGenerating(liveEditorBeforeAi)) {
+          state.status = 'interrupted';
+          return false;
+        }
+        latestEditor = liveEditorBeforeAi;
+      }
+      const context = fullReplyPromptContext(article, comments);
+      const candidates = await generateCandidates(article, selectedTemplate(), 1, { postTextOverride: context });
       const candidate = String(candidates?.[0] || '').trim();
       if (!candidate) throw new Error('AI 没有返回可用的回复草稿。');
       if (activeDraftGenerations.get(tweetId) !== state
-        || (automatic && !settings.autoReplyDraft && !settings.autoReplyFull)) {
+        || (automatic && !settings.autoReplyDraft && !pageAutomation.autoReplyFull)) {
         state.status = 'interrupted';
         return false;
       }
 
       const liveEditor = currentReplyEditor(article, latestEditor);
-      if (!liveEditor || replyEditorText(liveEditor)) {
+      if (!liveEditor || (replyEditorText(liveEditor) && !isXPrefilledMentionOnly(article, liveEditor))
+        || !clearXPrefilledMention(article, liveEditor)) {
         state.status = 'interrupted';
         return false;
       }
@@ -2179,7 +2264,7 @@
         const retryEditor = currentReplyEditor(article, latestEditor) || latestEditor;
         setTimeout(() => {
           if (state.status !== 'failed' || !retryEditor?.isConnected
-            || (!settings.autoReplyDraft && !settings.autoReplyFull)) return;
+            || (!settings.autoReplyDraft && !pageAutomation.autoReplyFull)) return;
           const retryTarget = currentReplyEditor(article, retryEditor);
           if (!retryTarget) return;
           const retryState = composerDraftStates.get(retryTarget);
@@ -2481,7 +2566,7 @@
   }
 
   async function runActivePostDraft(article, tweetId, { automatic = false, countForAutomation = false } = {}) {
-    if (automatic && !settings.autoReplyFull) return false;
+    if (automatic && !pageAutomation.autoReplyFull) return false;
     const postText = getPostText(article);
     if (!postText) return false;
     if (settings.chineseOnly && !isChinesePost(article)) return false;
@@ -2497,7 +2582,7 @@
       configuredTimeMs(settings.enterPostWaitMinMs, 8000),
       configuredTimeMs(settings.enterPostWaitMaxMs, 13000),
     ));
-    if (!article.isConnected || (automatic && !settings.autoReplyFull)) return false;
+    if (!article.isConnected || (automatic && !pageAutomation.autoReplyFull)) return false;
     let editor = openReply?.editor?.isConnected ? openReply.editor : findReplyComposerForArticle(article);
     if (!editor) {
       const replyButton = replyAction(article);
@@ -2594,23 +2679,19 @@
 
   function collectRelevantComments(targetArticle, targetId) {
     const articles = topLevelArticles();
-    const targetIndex = articles.findIndex((article) => getTweetId(article) === String(targetId));
     const comments = [];
     const seenTexts = new Set();
-    for (let index = 0; index < articles.length; index += 1) {
-      const article = articles[index];
+    for (const article of articles) {
       const id = getTweetId(article);
       if (!id || id === String(targetId) || isPromotedArticle(article)) continue;
       const data = tweetDataStore.get(String(id)) || getTweetDataForArticle(article, id);
       const replyTo = String(data?.replyToTweetId || '');
       const conversationId = String(data?.conversationId || '');
-      let related = replyTo === String(targetId) || conversationId === String(targetId);
-      if (!replyTo && !conversationId && targetIndex >= 0) {
-        // If X has not exposed reply metadata yet, prefer the first replies
-        // following the opened post instead of unrelated recommendations.
-        related = index > targetIndex && index <= targetIndex + 12;
-      }
-      if (!related || (replyTo && replyTo !== String(targetId) && conversationId !== String(targetId))) continue;
+      const related = replyTo === String(targetId)
+        || (conversationId === String(targetId) && id !== String(targetId));
+      // Never infer a reply from timeline order: adjacent posts can be unrelated
+      // recommendations, so only X's conversation metadata is trusted here.
+      if (!related) continue;
       const text = getPostText(article).replace(/\s+/g, ' ').trim();
       if (text.length < 2) continue;
       const signature = text.toLocaleLowerCase();
@@ -2623,10 +2704,10 @@
   }
 
   function fullReplyPromptContext(article, comments) {
+    const relevantComments = Array.isArray(comments) ? comments.filter((comment) => String(comment || '').trim()) : [];
+    if (!relevantComments.length) throw new Error('评论区尚未加载到相关评论；本次未请求 AI。');
     const postText = getPostText(article).slice(0, 2500);
-    const commentText = comments.length
-      ? comments.map((comment, index) => `${index + 1}. ${comment}`).join('\n')
-      : '暂未加载到可用的非广告评论。';
+    const commentText = relevantComments.map((comment, index) => `${index + 1}. ${comment}`).join('\n');
     return `原帖内容：\n${postText}\n\n相关评论（已排除广告）：\n${commentText}\n\n请结合原帖和评论语境，针对原帖撰写自然、相关的回复；不要复述评论列表。`;
   }
 
@@ -2647,42 +2728,63 @@
     return null;
   }
 
-  async function waitForRelevantComments(article, tweetId, timeoutMs = 6500) {
-    const end = Date.now() + timeoutMs;
-    let previousCount = -1;
+  async function waitForRelevantComments(article, tweetId, timeoutMs = 12000) {
+    const startedAt = Date.now();
+    const end = startedAt + timeoutMs;
+    let previousSignature = '';
     let stablePasses = 0;
     let comments = [];
     while (Date.now() < end) {
       comments = collectRelevantComments(article, tweetId);
-      if (comments.length === previousCount) stablePasses += 1;
+      const signature = comments.join('\n');
+      if (comments.length > 0 && signature === previousSignature) stablePasses += 1;
       else stablePasses = 0;
-      if (comments.length > 0 && stablePasses >= 2) break;
-      previousCount = comments.length;
-      await new Promise((resolve) => setTimeout(resolve, 280));
+      // Allow X's lazy-loaded reply list to settle before using it as context.
+      if (comments.length > 0 && stablePasses >= 3 && Date.now() - startedAt >= 1100) return comments;
+      previousSignature = signature;
+      await new Promise((resolve) => setTimeout(resolve, 300));
     }
-    return collectRelevantComments(article, tweetId);
+    const stableAtTimeout = comments.length > 0 && stablePasses >= 3 && Date.now() - startedAt >= 1100;
+    return stableAtTimeout ? comments : [];
   }
 
-  function findPublishedOwnReply(tweetId, replyText) {
-    const expected = String(replyText || '').replace(/\s+/g, ' ').trim();
-    if (!expected) return false;
+  function publishedOwnReplyMatches(tweetId, replyText) {
+    const expected = String(replyText || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    if (!expected) return [];
     const ownHandles = ownHandleSet();
-    return topLevelArticles().some((article) => {
+    const matches = [];
+    for (const article of topLevelArticles()) {
       const id = getTweetId(article);
-      if (!id || id === String(tweetId) || isPromotedArticle(article)) return false;
-      const text = getPostText(article).replace(/\s+/g, ' ').trim();
-      return text === expected && ownHandles.has(authorHandle(article));
-    });
+      if (!id || id === String(tweetId) || isPromotedArticle(article)) continue;
+      const text = getPostText(article).normalize('NFC').replace(/\s+/g, ' ').trim();
+      const handle = authorHandle(article);
+      if (text !== expected || !handle || !ownHandles.has(handle)) continue;
+      const data = tweetDataStore.get(String(id)) || getTweetDataForArticle(article, id);
+      const related = String(data?.replyToTweetId || '') === String(tweetId)
+        || String(data?.conversationId || '') === String(tweetId);
+      if (!related) continue;
+      const createdAt = Date.parse(String(data?.createdAt || snowflakeToIso(id) || ''));
+      matches.push({ id: String(id), createdAt: Number.isFinite(createdAt) ? createdAt : 0 });
+    }
+    return matches;
   }
 
-  async function waitForAutoReplySent(article, tweetId, editor, replyText, timeoutMs = 14000) {
+  function findPublishedOwnReplyIds(tweetId, replyText) {
+    return new Set(publishedOwnReplyMatches(tweetId, replyText).map((reply) => reply.id));
+  }
+
+  async function waitForAutoReplySent(tweetId, replyText, previousReplyIds, submittedAt, timeoutMs = 14000) {
+    const knownIds = previousReplyIds instanceof Set ? previousReplyIds : new Set();
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
-      if (!editor?.isConnected || !editorVisible(editor)) return true;
-      const currentEditor = currentReplyEditor(article, editor);
-      if (currentEditor && !replyEditorText(currentEditor)) return true;
-      if (!currentEditor && (!editor.isConnected || !editorVisible(editor) || !replyEditorText(editor))) return true;
-      if (findPublishedOwnReply(tweetId, replyText)) return true;
+      const submittedReply = publishedOwnReplyMatches(tweetId, replyText).find((reply) => (
+        !knownIds.has(reply.id)
+        && reply.createdAt > 0
+        && reply.createdAt >= submittedAt - 5000
+      ));
+      // An empty or closed composer is not proof that X accepted the reply.
+      // Require a newly rendered, authored, text-matching reply tied to this thread.
+      if (submittedReply) return true;
       await new Promise((resolve) => setTimeout(resolve, 260));
     }
     return false;
@@ -2698,7 +2800,7 @@
       return false;
     }
     if (!skipStepWait) await waitFullAutoStep('点赞');
-    if (!settings.autoReplyFull || !settings.autoLike || !article.isConnected || isArticleLiked(article)) return false;
+    if (!pageAutomation.autoReplyFull || !settings.autoLike || !article.isConnected || isArticleLiked(article)) return false;
     if (!await clickLikeIfAvailable(article)) return false;
     await bumpDaily('like', tweetId);
     await recordAutomatedAction({ deferPause, flow });
@@ -2728,7 +2830,7 @@
     window.scrollTo(0, Number.isFinite(y) ? Math.max(0, y) : 0);
     await new Promise((resolve) => setTimeout(resolve, 250));
     clearFullReplyFlow();
-    if (settings.autoReplyFull && postReturnPauseMs > 0) {
+    if (pageAutomation.autoReplyFull && postReturnPauseMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, postReturnPauseMs));
     }
     return true;
@@ -2760,7 +2862,7 @@
       return false;
     }
     if (flow.phase === 'manual-review') return false;
-    if (!settings.autoReplyFull) {
+    if (!pageAutomation.autoReplyFull) {
       flow.phase = 'manual-review';
       saveFullReplyFlow(flow);
       return false;
@@ -2783,7 +2885,8 @@
       beginFullReplyReturn(flow, { manualReview: true, message: '详情页已有其他帖子的回复框，为避免发错内容，自动化已暂停。' });
       return false;
     }
-    if (openReply && replyEditorText(openReply.editor)) {
+    if (openReply && replyEditorText(openReply.editor)
+      && !isXPrefilledMentionOnly(article, openReply.editor)) {
       beginFullReplyReturn(flow, { manualReview: true, message: '检测到已有回复草稿；自动化不会覆盖或发送，请检查当前回复框。' });
       return false;
     }
@@ -2795,23 +2898,25 @@
       if (flow.scrollComments) {
         const scrollCount = Math.max(1, Math.min(3, Number(flow.commentScrollCount) || 1));
         for (let index = 0; index < scrollCount; index += 1) {
-          if (!settings.autoReplyFull) return false;
+          if (!pageAutomation.autoReplyFull) return false;
           window.scrollBy({ top: Math.max(380, Math.round(window.innerHeight * 0.62)), behavior: 'smooth' });
           await waitFullAutoStep('滚动评论');
         }
       }
-      const comments = await waitForRelevantComments(article, tweetId, 6500);
+      const comments = await waitForRelevantComments(article, tweetId, 12000);
+      if (!comments.length) throw new Error('等待评论区加载超时；全自动回复未请求 AI。');
+      if (!pageAutomation.autoReplyFull || !article.isConnected) return false;
       flow.commentCount = comments.length;
       flow.phase = 'preparing-reply';
       saveFullReplyFlow(flow);
 
       article.scrollIntoView({ behavior: 'smooth', block: 'center' });
       await waitFullAutoStep('定位原帖');
-      if (!settings.autoReplyFull || !article.isConnected) return false;
+      if (!pageAutomation.autoReplyFull || !article.isConnected) return false;
       activeFullAutoReplyId = tweetId;
 
       if (flow.likeOrder === 'before' && settings.autoLike) await fullAutoLikeTarget(article);
-      if (!settings.autoReplyFull) return false;
+      if (!pageAutomation.autoReplyFull) return false;
 
       let editor = findReplyComposerForArticle(article);
       if (!editor) {
@@ -2822,8 +2927,12 @@
         editor = await waitForReplyComposer(article, 10000);
       }
       if (!editor) throw new Error('回复框加载超时。');
-      if (replyEditorText(editor)) {
-        beginFullReplyReturn(flow, { manualReview: true, message: '回复框已有内容；为避免误发，自动化已暂停。' });
+      if (replyEditorText(editor) && !isXPrefilledMentionOnly(article, editor)) {
+        beginFullReplyReturn(flow, { manualReview: true, message: '回复框已有用户草稿；为避免覆盖或误发，自动化已暂停。' });
+        return false;
+      }
+      if (!clearXPrefilledMention(article, editor)) {
+        beginFullReplyReturn(flow, { manualReview: true, message: '无法安全清理 X 自动添加的用户名；自动化已暂停，请检查回复框。' });
         return false;
       }
 
@@ -2832,18 +2941,20 @@
       const candidates = await generateCandidates(article, selectedTemplate(), 1, { postTextOverride: context });
       const replyText = String(candidates?.[0] || '').trim();
       if (!replyText) throw new Error('AI 没有返回可用的回复内容。');
-      if (!settings.autoReplyFull || !article.isConnected || isOwnPost(article)) return false;
+      if (!pageAutomation.autoReplyFull || !article.isConnected || isOwnPost(article)) return false;
       const insertedEditor = await insertReplyTextReliably(article, replyText, editor, { preserveNonEmpty: true });
       if (!insertedEditor || !replyEditorContains(insertedEditor, replyText)) {
         throw new Error('回复框没有接收 AI 回复内容。');
       }
       editor = insertedEditor;
       await waitFullAutoStep('发送回复');
-      if (!settings.autoReplyFull || !article.isConnected || isOwnPost(article)
+      if (!pageAutomation.autoReplyFull || !article.isConnected || isOwnPost(article)
         || !replyEditorContains(editor, replyText)) return false;
       const composerRoot = findReplyComposerRoot(editor);
       const submitButton = composerRoot && await waitForComposerSubmitButton(composerRoot, editor);
       const submitForm = editor.closest('form');
+      const previousReplyIds = findPublishedOwnReplyIds(tweetId, replyText);
+      const submittedAt = Date.now();
       if (submitButton && !composerSubmitDisabled(submitButton)) {
         flow.phase = 'submitting';
         saveFullReplyFlow(flow);
@@ -2862,7 +2973,7 @@
       } else {
         throw new Error('发送按钮仍不可用；生成内容仍保留在回复框中。');
       }
-      const sent = await waitForAutoReplySent(article, tweetId, editor, replyText);
+      const sent = await waitForAutoReplySent(tweetId, replyText, previousReplyIds, submittedAt);
       if (!sent) {
         await requestBridge('XEE_MARK_DONE', { tweetId, kind: 'reply' }, 8000);
         doneCache.set(`${tweetId}:reply`, true);
@@ -2877,7 +2988,7 @@
       }
       bridgeSend('XEE_LOG', { line: `全自动回复已发送到帖子 ${tweetId}；提示上下文包含 ${comments.length} 条非广告评论。` });
       await recordAutomatedAction({ deferPause: true, flow });
-      if (settings.autoReplyFull && flow.likeOrder === 'after' && settings.autoLike) {
+      if (pageAutomation.autoReplyFull && flow.likeOrder === 'after' && settings.autoLike) {
         await fullAutoLikeTarget(article, { deferPause: true, flow, skipStepWait: true });
       }
       const returnDelayMs = randomBetween(0, 1000);
@@ -2911,7 +3022,7 @@
       if (isHomeTimelineRoute()) return finishFullReplyReturn(flow);
       return false;
     }
-    if (!settings.autoReplyFull) return false;
+    if (!pageAutomation.autoReplyFull) return false;
 
     if (flow?.tweetId) {
       if (isHomeTimelineRoute()) {
@@ -2971,7 +3082,7 @@
       };
       saveFullReplyFlow(nextFlow);
       await waitFullAutoStep('打开帖子');
-      if (!settings.autoReplyFull) return false;
+      if (!pageAutomation.autoReplyFull) return false;
       location.assign(nextFlow.postUrl);
       return true;
     }
@@ -3331,7 +3442,7 @@
   async function processFollowSearchPage(flow) {
     const targets = configuredFollowTargets();
     const term = String(flow.activeTerm || '').toLocaleLowerCase();
-    if (!settings.autoFollowFull || flow.signature !== followTargetSignature(targets) || !targets.includes(term)) {
+    if (!pageAutomation.autoFollowFull || flow.signature !== followTargetSignature(targets) || !targets.includes(term)) {
       returnFromFollowSearch(flow);
       return;
     }
@@ -3434,7 +3545,7 @@
   }
 
   function maybeStartFollowSearch() {
-    if (!settings.autoFollowFull || followCooldownRemainingMs() > 0) return false;
+    if (!pageAutomation.autoFollowFull || followCooldownRemainingMs() > 0) return false;
     const targets = configuredFollowTargets();
     if (!targets.length || location.pathname === '/search') return false;
     const flow = prepareFollowFlow(targets);
@@ -3457,7 +3568,7 @@
     if (followFlow?.activeTerm && location.pathname === '/search') {
       automationRunning = true;
       try {
-        if (settings.autoFollowFull) await processFollowSearchPage(followFlow);
+        if (pageAutomation.autoFollowFull) await processFollowSearchPage(followFlow);
         else clearFollowFlow();
       } catch (error) {
         bridgeSend('XEE_LOG', { line: `自动关注搜索失败：${error.message || String(error)}` });
@@ -3465,7 +3576,7 @@
       } finally { automationRunning = false; }
       return;
     }
-    if (followFlow && !settings.autoFollowFull) clearFollowFlow();
+    if (followFlow && !pageAutomation.autoFollowFull) clearFollowFlow();
     else if (followFlow?.activeTerm) {
       // The user navigated away from an in-progress full-search flow; release
       // that term and let the next feed tick resume it safely.
@@ -3476,11 +3587,11 @@
     }
 
     const followTargets = configuredFollowTargets();
-    if (followTargets.length && (settings.autoFollow || settings.autoFollowFull)) {
+    if (followTargets.length && (settings.autoFollow || pageAutomation.autoFollowFull)) {
       automationRunning = true;
       try {
         if (settings.autoFollow && await processVisibleFollowMatches(followTargets)) return;
-        if (settings.autoFollowFull) {
+        if (pageAutomation.autoFollowFull) {
           if (await maybeHumanIdleBreak()) return;
           if (maybeStartFollowSearch()) return;
         }
@@ -3490,7 +3601,7 @@
     }
 
     const fullReplyFlow = readFullReplyFlow();
-    const shouldProcessFullReply = settings.autoReplyFull
+    const shouldProcessFullReply = pageAutomation.autoReplyFull
       || fullReplyFlow?.phase === 'returning'
       || fullReplyFlow?.phase === 'submitting'
       || (fullReplyFlow?.phase === 'manual-review' && isHomeTimelineRoute());
@@ -3618,6 +3729,7 @@
   }
 
   requestSettings();
+  requestPageAutomation();
   refreshStatus();
   if (document.documentElement) startObservers();
   else document.addEventListener('DOMContentLoaded', startObservers, { once: true });
