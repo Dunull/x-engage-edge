@@ -27,12 +27,39 @@
         <article class="stat-card"><span class="stat-icon violet">✦</span><div><small>今日回复 / 草稿</small><strong id="reply-count">0 / 0</strong></div></article>
         <article class="stat-card"><span class="stat-icon orange">♥</span><div><small>今日点赞</small><strong id="like-count">0</strong></div></article>
       </div>
+      <section class="settings-card overview-automation-card" aria-label="全自动操作">
+        <span class="card-title">全自动操作</span>
+        <div class="control-row">
+          <div><strong>全自动关注</strong><small>按名称或简介匹配关注目标，并自动搜索更多结果；可能滚动搜索结果。</small></div>
+          <label class="switch"><input id="auto-follow-full" type="checkbox" aria-label="全自动关注"><span></span></label>
+        </div>
+        <div class="control-row">
+          <div><strong>全自动回复</strong><small>依次处理当前可见帖子并填入 AI 草稿；不会自动发送，每条需检查并手动发送或关闭后继续。</small></div>
+          <label class="switch"><input id="auto-reply-full" type="checkbox" aria-label="全自动回复"><span></span></label>
+        </div>
+      </section>
+      <section class="settings-card overview-shortcuts" aria-label="快捷操作">
+        <span class="card-title">快捷操作</span>
+        <div class="button-row automation-actions">
+          <button class="button button-primary" id="open-x">打开 X</button>
+          <button class="button button-secondary" id="run-current">处理当前帖子</button>
+        </div>
+        <div class="shortcut-card">
+          <span class="shortcut-label">键盘快捷键</span>
+          <div><span>点赞开关</span><kbd>Alt</kbd><b>+</b><kbd>Shift</kbd><b>+</b><kbd>L</kbd></div>
+          <div><span>回复草稿开关</span><kbd>Alt</kbd><b>+</b><kbd>Shift</kbd><b>+</b><kbd>R</kbd></div>
+          <div><span>处理当前帖子</span><kbd>Alt</kbd><b>+</b><kbd>Shift</kbd><b>+</b><kbd>P</kbd></div>
+        </div>
+      </section>
+      <div class="test-result" id="overview-feedback" hidden></div>
       <section class="overview-status-card" aria-label="自动化状态">
         <span class="card-title">功能状态</span>
         <div class="overview-status-list">
           <div class="overview-status-row"><span>回复时自动点赞</span><strong id="overview-auto-like">关闭</strong></div>
           <div class="overview-status-row"><span>AI 回复草稿</span><strong id="overview-auto-draft">关闭</strong></div>
-          <div class="overview-status-row"><span>自动关注</span><strong id="overview-auto-follow">关闭</strong></div>
+          <div class="overview-status-row"><span>基础自动关注</span><strong id="overview-auto-follow">关闭</strong></div>
+          <div class="overview-status-row"><span>全自动关注</span><strong id="overview-auto-follow-full">关闭</strong></div>
+          <div class="overview-status-row"><span>全自动回复</span><strong id="overview-auto-reply-full">关闭</strong></div>
           <div class="overview-status-row"><span>本页热度榜</span><strong id="overview-leaderboard">开启</strong></div>
         </div>
       </section>
@@ -73,19 +100,6 @@
     <section class="tab-panel" id="tab-automation">
       <div class="section-heading"><div><span class="eyebrow">ACTIONS & LIMITS</span><h2>自动化互动</h2></div></div>
       <div class="settings-card">
-        <span class="card-title">快捷操作</span>
-        <div class="button-row automation-actions">
-          <button class="button button-primary" id="open-x">打开 X</button>
-          <button class="button button-secondary" id="run-current">处理当前帖子</button>
-        </div>
-        <div class="shortcut-card">
-          <span class="shortcut-label">键盘快捷键</span>
-          <div><span>点赞开关</span><kbd>Alt</kbd><b>+</b><kbd>Shift</kbd><b>+</b><kbd>L</kbd></div>
-          <div><span>回复草稿开关</span><kbd>Alt</kbd><b>+</b><kbd>Shift</kbd><b>+</b><kbd>R</kbd></div>
-          <div><span>处理当前帖子</span><kbd>Alt</kbd><b>+</b><kbd>Shift</kbd><b>+</b><kbd>P</kbd></div>
-        </div>
-      </div>
-      <div class="settings-card">
         <div class="control-row"><div><strong>回复时自动点赞</strong><small>打开回复框时，只点赞当前正在回复的帖子或评论；可用 Alt + Shift + L 切换</small></div><label class="switch"><input id="auto-like" type="checkbox" aria-label="回复时自动点赞"><span></span></label></div>
         <div class="control-row"><div><strong>自动生成回复草稿</strong><small>打开回复框后自动生成一条并填入；不会自动发送；可用 Alt + Shift + R 切换</small></div><label class="switch"><input id="auto-draft" type="checkbox"><span></span></label></div>
         <div class="control-row"><div><strong>仅处理中文帖子</strong><small>启用自动草稿时，未检测到中文字符的帖子会跳过生成</small></div><label class="switch"><input id="chinese-only" type="checkbox"><span></span></label></div>
@@ -101,15 +115,15 @@
       <div class="settings-card">
         <span class="card-title">处理当前帖子时等待（秒）</span>
         <div class="field-grid">
-          <label class="field"><span>打开回复框 最短</span><input id="enter-min" type="number" min="0" max="3600" step="any"></label>
-          <label class="field"><span>最长</span><input id="enter-max" type="number" min="0" max="3600" step="any"></label>
+          <label class="field"><span>打开回复框 最短</span><input id="enter-min" type="number" min="0.01" max="3600" step="any"></label>
+          <label class="field"><span>最长</span><input id="enter-max" type="number" min="0.01" max="3600" step="any"></label>
         </div>
       </div>
       <div class="settings-card">
         <span class="card-title">回复时自动点赞等待（秒）</span>
         <div class="field-grid">
-          <label class="field"><span>最短</span><input id="after-reply-like-min" type="number" min="0" max="3600" step="any"></label>
-          <label class="field"><span>最长</span><input id="after-reply-like-max" type="number" min="0" max="3600" step="any"></label>
+          <label class="field"><span>最短</span><input id="after-reply-like-min" type="number" min="0.01" max="3600" step="any"></label>
+          <label class="field"><span>最长</span><input id="after-reply-like-max" type="number" min="0.01" max="3600" step="any"></label>
         </div>
         <small>启用后仅点赞当前回复框对应的帖子或评论；实际延迟会自动按 ±20% 抖动。</small>
       </div>
@@ -118,23 +132,23 @@
         <div class="field-grid four-fields">
           <label class="field"><span>操作次数 最少</span><input id="human-action-min" type="number" min="1" max="50" step="1"></label>
           <label class="field"><span>最多</span><input id="human-action-max" type="number" min="1" max="50" step="1"></label>
-          <label class="field"><span>暂停秒数 最少</span><input id="human-pause-min" type="number" min="0" max="3600" step="any"></label>
-          <label class="field"><span>最多</span><input id="human-pause-max" type="number" min="0" max="3600" step="any"></label>
+          <label class="field"><span>暂停秒数 最少</span><input id="human-pause-min" type="number" min="0.01" max="3600" step="any"></label>
+          <label class="field"><span>最多</span><input id="human-pause-max" type="number" min="0.01" max="3600" step="any"></label>
         </div>
         <div class="field-grid">
-          <label class="field"><span>空闲间隔 最短（分钟）</span><input id="human-idle-min" type="number" min="1" max="1440" step="any"></label>
-          <label class="field"><span>最长</span><input id="human-idle-max" type="number" min="1" max="1440" step="any"></label>
+          <label class="field"><span>空闲间隔 最短（秒）</span><input id="human-idle-min" type="number" min="0.01" max="86400" step="any"></label>
+          <label class="field"><span>最长（秒）</span><input id="human-idle-max" type="number" min="0.01" max="86400" step="any"></label>
         </div>
       </div>
       <div class="settings-card">
-        <div class="control-row"><div><strong>自动关注</strong><small>按名称或简介中的字符匹配用户；跳过已关注账号</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
+        <div class="control-row"><div><strong>自动关注</strong><small>只关注当前已显示的匹配用户；不自动搜索或滚动页面</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
         <label class="field"><span>关注用户名包含字符</span><input id="follow-target" type="text" placeholder="例如：开源，AI 产品；San Jose"><small>使用英文或中文逗号、分号分隔；匹配用户显示名称或简介中包含的字符。开启前至少填写一个字符。</small><small class="field-warning" id="follow-target-warning" hidden>请先填写至少一个关注匹配字符。</small></label>
-        <label class="field"><span>关注间隔（秒）</span><input id="follow-interval" type="number" min="1" max="3600" step="any" placeholder="60"><small>每次关注后等待此间隔；实际延迟会自动按 ±20% 抖动。</small></label>
+        <label class="field"><span>关注间隔（秒）</span><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="60"><small>每次关注后等待此间隔；实际延迟会自动按 ±20% 抖动。</small></label>
       </div>
       <div class="test-result" id="automation-feedback" hidden></div>
       <button id="view-logs" class="button button-secondary full-width">查看运行日志</button>
       <section class="logs-panel" id="logs-panel" hidden><div class="logs-title"><strong>运行日志</strong><button id="close-logs" class="text-button">收起</button></div><pre id="logs-content">暂无日志</pre></section>
-      <p class="safety-note">所有设置会自动保存。自动点赞、自动生成草稿与自动关注默认关闭；AI 回复只生成草稿，不会自动发送。</p>
+      <p class="safety-note">所有设置会自动保存。自动点赞、自动生成草稿、自动关注（仅当前可见用户）、全自动关注和全自动回复默认关闭；自动回复只生成草稿，不会自动发送。</p>
     </section>
 
     <section class="tab-panel" id="tab-badges">

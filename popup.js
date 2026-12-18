@@ -20,6 +20,7 @@ const DEFAULTS = {
   aiReplyCount: 5,
   autoLike: false,
   autoReplyDraft: false,
+  autoReplyFull: false,
   dailyLikeLimit: 100,
   chineseOnly: true,
   afterReplyLikeWaitMinMs: 2000,
@@ -37,6 +38,7 @@ const DEFAULTS = {
   ownHandles: '',
   followTarget: '',
   autoFollow: false,
+  autoFollowFull: false,
   leaderboardEnabled: true,
   leaderboardCount: 10,
   themeMode: 'system',
@@ -84,6 +86,8 @@ function updateOverviewStatus() {
     ['overview-auto-like', settings.autoLike],
     ['overview-auto-draft', settings.autoReplyDraft],
     ['overview-auto-follow', settings.autoFollow],
+    ['overview-auto-follow-full', settings.autoFollowFull],
+    ['overview-auto-reply-full', settings.autoReplyFull],
     ['overview-leaderboard', settings.leaderboardEnabled],
   ];
   for (const [id, enabled] of flags) {
@@ -142,8 +146,13 @@ function setValue(id, value) {
 }
 
 function setDurationValue(id, value, divisor) {
-  const duration = Number(value) / divisor;
-  setValue(id, Number.isFinite(duration) ? String(Number(duration.toFixed(3))) : '');
+  const milliseconds = Number(value);
+  if (!Number.isFinite(milliseconds)) {
+    setValue(id, '');
+    return;
+  }
+  const duration = Math.max(10, milliseconds) / divisor;
+  setValue(id, String(Number(duration.toPrecision(12))));
 }
 
 function fillForm() {
@@ -159,6 +168,8 @@ function fillForm() {
   setValue('temporary-chat', settings.aiTemporaryChat);
   setValue('auto-like', settings.autoLike);
   setValue('auto-draft', settings.autoReplyDraft);
+  setValue('auto-reply-full', settings.autoReplyFull);
+  setValue('auto-follow-full', settings.autoFollowFull);
   setValue('chinese-only', settings.chineseOnly);
   setValue('daily-like-limit', settings.dailyLikeLimit);
   setValue('own-handles', settings.ownHandles);
@@ -171,8 +182,8 @@ function fillForm() {
   setValue('human-action-max', settings.humanActionEveryMax);
   setDurationValue('human-pause-min', settings.humanPauseMinMs, 1000);
   setDurationValue('human-pause-max', settings.humanPauseMaxMs, 1000);
-  setDurationValue('human-idle-min', settings.humanIdleMinMs, 60000);
-  setDurationValue('human-idle-max', settings.humanIdleMaxMs, 60000);
+  setDurationValue('human-idle-min', settings.humanIdleMinMs, 1000);
+  setDurationValue('human-idle-max', settings.humanIdleMaxMs, 1000);
   setValue('auto-follow', settings.autoFollow);
   setValue('follow-target', settings.followTarget);
   setDurationValue('follow-interval', settings.followIntervalMs, 1000);
@@ -184,7 +195,7 @@ function fillForm() {
   setValue('badge-style', settings.badgeStyle);
   setValue('show-bookmarks', settings.showBookmarkCount);
   updateKeyState();
-  $('follow-target-warning').hidden = !(settings.autoFollow && !hasFollowTargets(settings.followTarget));
+  $('follow-target-warning').hidden = !((settings.autoFollow || settings.autoFollowFull) && !hasFollowTargets(settings.followTarget));
   renderTemplatePicker();
   updateProviderFields();
   updateOverviewStatus();
@@ -381,17 +392,12 @@ function buildAutomationPatch() {
     const raw = $(id).value.trim();
     if (!raw) return fallback;
     const value = Number(raw);
-    return Number.isFinite(value) && value >= 0 ? value * 1000 : fallback;
-  };
-  const minutes = (id, fallback) => {
-    const raw = $(id).value.trim();
-    if (!raw) return fallback;
-    const value = Number(raw);
-    return Number.isFinite(value) && value >= 0 ? value * 60000 : fallback;
+    return Number.isFinite(value) && value >= 0 ? Math.max(0.01, value) * 1000 : fallback;
   };
   return {
     autoLike: $('auto-like').checked,
     autoReplyDraft: $('auto-draft').checked,
+    autoReplyFull: $('auto-reply-full').checked,
     chineseOnly: $('chinese-only').checked,
     dailyLikeLimit: Math.max(1, Math.min(2000, number('daily-like-limit', 100))),
     ownHandles: $('own-handles').value.trim(),
@@ -404,11 +410,12 @@ function buildAutomationPatch() {
     humanActionEveryMax: Math.max(1, Math.min(50, number('human-action-max', 6))),
     humanPauseMinMs: seconds('human-pause-min', 8000),
     humanPauseMaxMs: seconds('human-pause-max', 18000),
-    humanIdleMinMs: Math.max(60000, minutes('human-idle-min', 300000)),
-    humanIdleMaxMs: Math.max(60000, minutes('human-idle-max', 600000)),
+    humanIdleMinMs: Math.max(10, seconds('human-idle-min', 300000)),
+    humanIdleMaxMs: Math.max(10, seconds('human-idle-max', 600000)),
     autoFollow: $('auto-follow').checked,
+    autoFollowFull: $('auto-follow-full').checked,
     followTarget: $('follow-target').value.trim(),
-    followIntervalMs: Math.max(1000, Math.min(3600000, seconds('follow-interval', 60000))),
+    followIntervalMs: Math.max(10, Math.min(3600000, seconds('follow-interval', 60000))),
   };
 }
 
@@ -435,6 +442,13 @@ function showAutomationFeedback(message, kind = 'error') {
   node.textContent = message;
 }
 
+function showOverviewFeedback(message, kind = 'error') {
+  const node = $('overview-feedback');
+  node.hidden = false;
+  node.dataset.kind = kind;
+  node.textContent = message;
+}
+
 function updateKeyState() {
   const node = $('key-state');
   if (!node) return;
@@ -456,9 +470,10 @@ async function flushAutoSave(group) {
 
   let patch = buildAutoSavePatch(group);
   saveErrorMessage = '';
-  if (group === 'automation' && patch.autoFollow && !hasFollowTargets(patch.followTarget)) {
-    patch = { ...patch, autoFollow: false };
+  if (group === 'automation' && (patch.autoFollow || patch.autoFollowFull) && !hasFollowTargets(patch.followTarget)) {
+    patch = { ...patch, autoFollow: false, autoFollowFull: false };
     $('auto-follow').checked = false;
+    $('auto-follow-full').checked = false;
     $('follow-target-warning').hidden = false;
     showAutomationFeedback('关注匹配字符为空，已关闭自动关注。');
   }
@@ -467,7 +482,7 @@ async function flushAutoSave(group) {
     await savePatch(patch);
     if (group === 'ai') updateKeyState();
     if (group === 'automation') {
-      $('follow-target-warning').hidden = !(settings.autoFollow && !hasFollowTargets(settings.followTarget));
+      $('follow-target-warning').hidden = !((settings.autoFollow || settings.autoFollowFull) && !hasFollowTargets(settings.followTarget));
     }
     saveErrorMessage = '';
   } catch (error) {
@@ -511,15 +526,19 @@ function onSettingChanged(id, group, immediate) {
     updateKeyState();
   }
   if (id === 'follow-target') {
-    $('follow-target-warning').hidden = hasFollowTargets($('follow-target').value) || !$('auto-follow').checked;
+    $('follow-target-warning').hidden = hasFollowTargets($('follow-target').value)
+      || !($('auto-follow').checked || $('auto-follow-full').checked);
   }
-  if (id === 'auto-follow') {
-    if ($('auto-follow').checked && !hasFollowTargets($('follow-target').value)) {
-      $('auto-follow').checked = false;
+  if (id === 'auto-follow' || id === 'auto-follow-full') {
+    const selectedToggle = id === 'auto-follow' ? $('auto-follow') : $('auto-follow-full');
+    if (selectedToggle.checked && !hasFollowTargets($('follow-target').value)) {
+      selectedToggle.checked = false;
       $('follow-target-warning').hidden = false;
-      showAutomationFeedback('请先填写至少一个关注匹配字符，再开启自动关注。');
+      if (id === 'auto-follow-full') showOverviewFeedback('请先在「自动化」设置中填写关注匹配字符，再开启全自动关注。');
+      else showAutomationFeedback('请先填写至少一个关注匹配字符，再开启自动关注。');
     } else {
-      $('follow-target-warning').hidden = !($('auto-follow').checked && !hasFollowTargets($('follow-target').value));
+      $('follow-target-warning').hidden = hasFollowTargets($('follow-target').value)
+        || !($('auto-follow').checked || $('auto-follow-full').checked);
     }
   }
   scheduleAutoSave(group, immediate);
@@ -527,7 +546,7 @@ function onSettingChanged(id, group, immediate) {
 
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat'],
-  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'own-handles', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-target', 'follow-interval'],
+  automation: ['auto-like', 'auto-draft', 'auto-reply-full', 'chinese-only', 'daily-like-limit', 'own-handles', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'auto-follow-full', 'follow-target', 'follow-interval'],
   display: ['theme-mode', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'badge-style', 'show-bookmarks'],
 };
 
@@ -573,12 +592,12 @@ $('run-current').addEventListener('click', async () => {
   try {
     const tab = await activeTab();
     if (!tab?.id || !/^https:\/\/(?:www\.)?(?:x\.com|pro\.x\.com)\//i.test(tab.url || '')) {
-      showAutomationFeedback('请先打开 X 时间线，再处理当前帖子。', 'error');
+      showOverviewFeedback('请先打开 X 时间线，再处理当前帖子。', 'error');
       return;
     }
     await chrome.tabs.sendMessage(tab.id, { type: 'XEE_COMMAND', command: 'run-active-post' });
-    showAutomationFeedback('已发送处理指令；回复内容只会写入草稿。', 'success');
-  } catch (e) { showAutomationFeedback(e.message || '无法连接 X 页面', 'error'); }
+    showOverviewFeedback('已发送处理指令；回复内容只会写入草稿。', 'success');
+  } catch (e) { showOverviewFeedback(e.message || '无法连接 X 页面', 'error'); }
 });
 
 $('view-logs').addEventListener('click', async () => {
