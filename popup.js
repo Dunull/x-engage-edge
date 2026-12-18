@@ -39,18 +39,66 @@ const DEFAULTS = {
   autoFollow: false,
   leaderboardEnabled: true,
   leaderboardCount: 10,
+  themeMode: 'system',
 };
 
+const AUTO_SAVE_DELAY_MS = 800;
 let settings = { ...DEFAULTS };
 let templateList = [];
 let selectedTemplateId = 'default';
 let pendingClearKey = false;
-let previousProvider = 'x-grok';
+let settingsLoaded = false;
+let saveQueue = Promise.resolve();
+let activeSettingsSaves = 0;
+let saveErrorMessage = '';
+const autoSaveTimers = new Map();
+const darkScheme = window.matchMedia?.('(prefers-color-scheme: dark)') || null;
 
 const $ = (id) => document.getElementById(id);
 
+function parseFollowTargets(value) {
+  return Array.from(new Set(String(value || '').normalize('NFKC').split(/[,;\n]+/u)
+    .map((part) => part.trim().replace(/\s+/g, ' ').toLocaleLowerCase())
+    .filter(Boolean)));
+}
+
 function hasFollowTargets(value) {
-  return String(value || '').split(/[,;\n]+/).some((part) => part.trim().length > 0);
+  return parseFollowTargets(value).length > 0;
+}
+
+function applyPopupTheme(mode = 'system') {
+  const resolved = mode === 'dark' || (mode === 'system' && Boolean(darkScheme?.matches)) ? 'dark' : 'light';
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themeMode = mode;
+  const label = { system: '跟随系统', light: '亮色模式', dark: '深色模式' }[mode] || '跟随系统';
+  const status = $('overview-theme');
+  if (status) status.textContent = label;
+}
+
+darkScheme?.addEventListener?.('change', () => {
+  if ((settings.themeMode || 'system') === 'system') applyPopupTheme('system');
+});
+
+function updateOverviewStatus() {
+  const flags = [
+    ['overview-auto-like', settings.autoLike],
+    ['overview-auto-draft', settings.autoReplyDraft],
+    ['overview-auto-follow', settings.autoFollow],
+    ['overview-leaderboard', settings.leaderboardEnabled],
+  ];
+  for (const [id, enabled] of flags) {
+    const node = $(id);
+    if (!node) continue;
+    node.textContent = enabled ? '开启' : '关闭';
+    node.dataset.state = enabled ? 'enabled' : 'disabled';
+  }
+  const providers = {
+    'x-grok': 'X 内置 Grok', gemini: 'Google Gemini', openai: 'OpenAI 兼容接口',
+    ollama: '本地 Ollama', pollinations: 'Pollinations', auto: '自动回退',
+  };
+  const provider = $('overview-ai-provider');
+  if (provider) provider.textContent = providers[settings.aiProvider] || '未配置';
+  applyPopupTheme(settings.themeMode || 'system');
 }
 
 async function sendMessage(message) {
@@ -93,9 +141,13 @@ function setValue(id, value) {
   else element.value = value ?? '';
 }
 
+function setDurationValue(id, value, divisor) {
+  const duration = Number(value) / divisor;
+  setValue(id, Number.isFinite(duration) ? String(Number(duration.toFixed(3))) : '');
+}
+
 function fillForm() {
   setValue('ai-provider', settings.aiProvider);
-  previousProvider = settings.aiProvider;
   setValue('ai-model', settings.aiModel);
   setValue('ai-count', settings.aiReplyCount);
   setValue('ai-base-url', settings.aiBaseUrl);
@@ -110,35 +162,34 @@ function fillForm() {
   setValue('chinese-only', settings.chineseOnly);
   setValue('daily-like-limit', settings.dailyLikeLimit);
   setValue('own-handles', settings.ownHandles);
-  setValue('enter-min', Math.round(Number(settings.enterPostWaitMinMs) / 1000));
-  setValue('enter-max', Math.round(Number(settings.enterPostWaitMaxMs) / 1000));
-  setValue('after-reply-like-min', Math.round(Number(settings.afterReplyLikeWaitMinMs) / 1000));
-  setValue('after-reply-like-max', Math.round(Number(settings.afterReplyLikeWaitMaxMs) / 1000));
+  setDurationValue('enter-min', settings.enterPostWaitMinMs, 1000);
+  setDurationValue('enter-max', settings.enterPostWaitMaxMs, 1000);
+  setDurationValue('after-reply-like-min', settings.afterReplyLikeWaitMinMs, 1000);
+  setDurationValue('after-reply-like-max', settings.afterReplyLikeWaitMaxMs, 1000);
   setValue('humanize-actions', settings.humanizeAutomation !== false);
   setValue('human-action-min', settings.humanActionEveryMin);
   setValue('human-action-max', settings.humanActionEveryMax);
-  setValue('human-pause-min', Math.round(Number(settings.humanPauseMinMs) / 1000));
-  setValue('human-pause-max', Math.round(Number(settings.humanPauseMaxMs) / 1000));
-  setValue('human-idle-min', Math.round(Number(settings.humanIdleMinMs) / 60000));
-  setValue('human-idle-max', Math.round(Number(settings.humanIdleMaxMs) / 60000));
+  setDurationValue('human-pause-min', settings.humanPauseMinMs, 1000);
+  setDurationValue('human-pause-max', settings.humanPauseMaxMs, 1000);
+  setDurationValue('human-idle-min', settings.humanIdleMinMs, 60000);
+  setDurationValue('human-idle-max', settings.humanIdleMaxMs, 60000);
   setValue('auto-follow', settings.autoFollow);
   setValue('follow-target', settings.followTarget);
-  setValue('follow-interval', Math.round(Number(settings.followIntervalMs) / 1000));
+  setDurationValue('follow-interval', settings.followIntervalMs, 1000);
+  setValue('leaderboard-enabled', settings.leaderboardEnabled);
   setValue('leaderboard-count', settings.leaderboardCount);
+  setValue('theme-mode', settings.themeMode || 'system');
   setValue('trending-threshold', settings.trending);
   setValue('viral-threshold', settings.viral);
   setValue('badge-style', settings.badgeStyle);
   setValue('show-bookmarks', settings.showBookmarkCount);
-  $('key-state').textContent = settings.aiApiKey
-    ? '已配置 Key（已用圆点隐藏）；输入新值可替换，点「清除」可删除。'
-    : '未配置。Grok、Ollama 和 Pollinations 不需要此 Key。';
-  $('quick-auto-like').checked = Boolean(settings.autoLike);
-  $('quick-auto-draft').checked = Boolean(settings.autoReplyDraft);
-  $('quick-auto-follow').checked = Boolean(settings.autoFollow);
-  $('quick-leaderboard').checked = Boolean(settings.leaderboardEnabled);
+  updateKeyState();
   $('follow-target-warning').hidden = !(settings.autoFollow && !hasFollowTargets(settings.followTarget));
   renderTemplatePicker();
   updateProviderFields();
+  updateOverviewStatus();
+  settingsLoaded = true;
+  updateSaveIndicator();
 }
 
 function renderTemplatePicker() {
@@ -170,7 +221,6 @@ $('prompt-template').addEventListener('change', () => {
 $('ai-provider').addEventListener('change', () => {
   const modelDefaults = { 'x-grok': 'grok-3-latest', gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', ollama: 'qwen2.5:3b', pollinations: 'openai', auto: 'gpt-4o-mini' };
   if (new Set(Object.values(modelDefaults)).has($('ai-model').value.trim())) $('ai-model').value = modelDefaults[$('ai-provider').value] || '';
-  previousProvider = $('ai-provider').value;
   updateProviderFields();
 });
 function updateProviderFields() {
@@ -186,14 +236,16 @@ function updateProviderFields() {
 $('clear-key').addEventListener('click', () => {
   pendingClearKey = true;
   $('ai-key').value = '';
-  $('key-state').textContent = '保存时会删除已保存的 API Key。';
+  $('key-state').textContent = 'API Key 将自动清除。';
+  scheduleAutoSave('ai', true);
 });
 $('ai-key').addEventListener('focus', () => {
   const input = $('ai-key');
   if (settings.aiApiKey && input.value === settings.aiApiKey) input.select();
 });
 $('ai-key').addEventListener('input', () => {
-  if ($('ai-key').value.trim()) pendingClearKey = false;
+  pendingClearKey = !$('ai-key').value.trim() && Boolean(settings.aiApiKey);
+  updateKeyState();
 });
 
 async function ensureOptionalHostPermission(provider, baseUrl, ollamaUrl) {
@@ -233,17 +285,56 @@ function buildAiPatch() {
   return patch;
 }
 
-async function savePatch(patch, showToast = true) {
-  if (patch.aiProvider) {
-    const permitted = await ensureOptionalHostPermission(patch.aiProvider, patch.aiBaseUrl, patch.aiOllamaUrl);
-    if (!permitted) throw new Error('未授权 AI API 主机访问权限，设置未保存。');
+function updateSaveIndicator() {
+  const node = $('settings-save-state');
+  if (!node) return;
+  if (saveErrorMessage) {
+    node.dataset.state = 'error';
+    node.textContent = '自动保存失败';
+    node.title = saveErrorMessage;
+  } else if (autoSaveTimers.size) {
+    node.dataset.state = 'pending';
+    node.textContent = '等待自动保存';
+    node.title = '更改会自动保存';
+  } else if (activeSettingsSaves > 0) {
+    node.dataset.state = 'saving';
+    node.textContent = '正在自动保存';
+    node.title = '设置正在同步';
+  } else {
+    node.dataset.state = 'saved';
+    node.textContent = '设置已自动保存';
+    node.title = '所有更改已同步';
   }
-  const response = await sendMessage({ type: 'XEE_SAVE_SETTINGS', patch });
-  if (!response?.ok) throw new Error(response?.error || '保存失败。');
-  settings = { ...settings, ...(response.settings || {}) };
-  if (Object.prototype.hasOwnProperty.call(patch, 'aiApiKey')) pendingClearKey = false;
-  if (showToast) showResult('设置已保存。', 'success');
-  return response.settings;
+}
+
+function savePatch(patch, { requestPermissions = false } = {}) {
+  // Start a permission request in the click handler itself; autosave never asks
+  // for permissions because debounced work has no reliable user gesture.
+  const permissionPromise = requestPermissions && patch.aiProvider
+    ? ensureOptionalHostPermission(patch.aiProvider, patch.aiBaseUrl, patch.aiOllamaUrl)
+    : Promise.resolve(true);
+  activeSettingsSaves += 1;
+  updateSaveIndicator();
+  const previousSave = saveQueue;
+  const operation = Promise.all([previousSave, permissionPromise]).then(async ([, permitted]) => {
+    if (!permitted) throw new Error('未授权 AI API 主机访问权限，设置未保存。');
+    const response = await sendMessage({ type: 'XEE_SAVE_SETTINGS', patch });
+    if (!response?.ok) throw new Error(response?.error || '保存失败。');
+    settings = { ...settings, ...(response.settings || {}), ...patch };
+    if (Object.prototype.hasOwnProperty.call(patch, 'aiApiKey')) pendingClearKey = false;
+    updateOverviewStatus();
+    if (Object.prototype.hasOwnProperty.call(patch, 'aiApiKey')) updateKeyState();
+    saveErrorMessage = '';
+    return settings;
+  }).catch((error) => {
+    saveErrorMessage = error?.message || '设置同步失败';
+    throw error;
+  });
+  saveQueue = operation.catch(() => undefined);
+  return operation.finally(() => {
+    activeSettingsSaves = Math.max(0, activeSettingsSaves - 1);
+    updateSaveIndicator();
+  });
 }
 
 function showResult(message, kind = 'success') {
@@ -254,25 +345,15 @@ function showResult(message, kind = 'success') {
   if (kind === 'success') setTimeout(() => { if (result.textContent === message) result.hidden = true; }, 3200);
 }
 
-$('save-ai').addEventListener('click', async () => {
-  const button = $('save-ai');
-  button.disabled = true;
-  try {
-    await savePatch(buildAiPatch());
-    $('ai-key').value = settings.aiApiKey || '';
-    $('key-state').textContent = settings.aiApiKey
-      ? '已配置 Key（已用圆点隐藏）；输入新值可替换，点「清除」可删除。'
-      : '未配置。Grok、Ollama 和 Pollinations 不需要此 Key。';
-  } catch (e) { showResult(e.message || '保存失败', 'error'); }
-  finally { button.disabled = false; }
-});
-
 $('test-ai').addEventListener('click', async () => {
   const button = $('test-ai');
   button.disabled = true;
   showResult('正在测试…', '');
+  clearTimeout(autoSaveTimers.get('ai'));
+  autoSaveTimers.delete('ai');
+  updateSaveIndicator();
   try {
-    await savePatch(buildAiPatch(), false);
+    await savePatch(buildAiPatch(), { requestPermissions: true });
     const provider = $('ai-provider').value;
     let result;
     if (provider === 'x-grok') {
@@ -337,6 +418,9 @@ function buildBadgePatch() {
     return Number.isFinite(value) && value > 0 ? value : fallback;
   };
   return {
+    themeMode: $('theme-mode').value,
+    leaderboardEnabled: $('leaderboard-enabled').checked,
+    leaderboardCount: Math.max(5, Math.min(20, Number($('leaderboard-count').value) || 10)),
     trending: Math.max(1, number('trending-threshold', 1000)),
     viral: Math.max(1, number('viral-threshold', 10000)),
     badgeStyle: $('badge-style').value,
@@ -351,105 +435,114 @@ function showAutomationFeedback(message, kind = 'error') {
   node.textContent = message;
 }
 
-function syncQuickToggleInputs() {
-  $('quick-auto-like').checked = Boolean(settings.autoLike);
-  $('quick-auto-draft').checked = Boolean(settings.autoReplyDraft);
-  $('quick-auto-follow').checked = Boolean(settings.autoFollow);
-  $('quick-leaderboard').checked = Boolean(settings.leaderboardEnabled);
-  $('follow-target-warning').hidden = !(settings.autoFollow && !hasFollowTargets(settings.followTarget));
+function updateKeyState() {
+  const node = $('key-state');
+  if (!node) return;
+  if (pendingClearKey) node.textContent = 'API Key 将自动清除。';
+  else if (settings.aiApiKey || $('ai-key')?.value.trim()) node.textContent = '已配置 Key；输入新值可替换或清空删除，自动保存。';
+  else node.textContent = '未配置。Grok、Ollama 和 Pollinations 不需要此 Key。';
 }
 
-function syncAutomationQuickInputs() {
-  syncQuickToggleInputs();
-  $('auto-like').checked = Boolean(settings.autoLike);
-  $('auto-draft').checked = Boolean(settings.autoReplyDraft);
-  $('auto-follow').checked = Boolean(settings.autoFollow);
+function buildAutoSavePatch(group) {
+  if (group === 'ai') return buildAiPatch();
+  if (group === 'automation') return buildAutomationPatch();
+  return buildBadgePatch();
 }
 
-$('save-automation').addEventListener('click', async () => {
-  const button = $('save-automation');
-  button.disabled = true;
-  try {
-    const patch = buildAutomationPatch();
-    if (patch.autoFollow && !hasFollowTargets(patch.followTarget)) {
-      activateTab('automation');
-      $('follow-target').focus();
-      throw new Error('请先填写至少一个关注匹配字符，再保存自动关注设置。');
-    }
-    const next = await savePatch(patch);
-    syncAutomationQuickInputs();
-    $('follow-target-warning').hidden = !(next.autoFollow && !hasFollowTargets(next.followTarget));
-    showAutomationFeedback('自动化设置已保存。', 'success');
-  } catch (e) { showAutomationFeedback(e.message || '保存失败', 'error'); }
-  finally { button.disabled = false; }
-});
+async function flushAutoSave(group) {
+  clearTimeout(autoSaveTimers.get(group));
+  autoSaveTimers.delete(group);
+  if (!settingsLoaded) return;
 
-$('save-badges').addEventListener('click', async () => {
-  const button = $('save-badges');
-  button.disabled = true;
-  try { await savePatch(buildBadgePatch()); }
-  catch (e) { showResult(e.message || '保存失败', 'error'); }
-  finally { button.disabled = false; }
-});
-
-function showQuickFeedback(message, kind = 'error') {
-  const node = $('quick-feedback');
-  node.hidden = false;
-  node.dataset.kind = kind;
-  node.textContent = message;
-}
-
-function clearQuickFeedback() {
-  $('quick-feedback').hidden = true;
-  $('quick-feedback').textContent = '';
-}
-
-async function quickToggle(key, value) {
-  clearQuickFeedback();
-  if (key === 'autoFollow' && value && !hasFollowTargets(settings.followTarget)) {
-    $('quick-auto-follow').checked = false;
+  let patch = buildAutoSavePatch(group);
+  saveErrorMessage = '';
+  if (group === 'automation' && patch.autoFollow && !hasFollowTargets(patch.followTarget)) {
+    patch = { ...patch, autoFollow: false };
+    $('auto-follow').checked = false;
     $('follow-target-warning').hidden = false;
-    activateTab('automation');
-    $('follow-target').focus();
-    showQuickFeedback('请先在「自动化」设置中填写关注匹配字符，再开启全自动关注。');
-    showAutomationFeedback('请先填写关注匹配字符并保存，再开启全自动关注。');
+    showAutomationFeedback('关注匹配字符为空，已关闭自动关注。');
+  }
+  updateSaveIndicator();
+  try {
+    await savePatch(patch);
+    if (group === 'ai') updateKeyState();
+    if (group === 'automation') {
+      $('follow-target-warning').hidden = !(settings.autoFollow && !hasFollowTargets(settings.followTarget));
+    }
+    saveErrorMessage = '';
+  } catch (error) {
+    saveErrorMessage = error?.message || '设置同步失败';
+    if (group === 'automation') showAutomationFeedback(saveErrorMessage, 'error');
+  }
+  updateSaveIndicator();
+}
+
+function scheduleAutoSave(group, immediate = false) {
+  if (!settingsLoaded) return;
+  clearTimeout(autoSaveTimers.get(group));
+  autoSaveTimers.delete(group);
+  saveErrorMessage = '';
+  if (immediate) {
+    updateSaveIndicator();
+    void flushAutoSave(group);
     return;
   }
-  try {
-    const result = await savePatch({ [key]: value }, false);
-    settings = { ...settings, ...(result || {}) };
-    syncQuickToggleInputs();
-    const advancedInput = { autoLike: 'auto-like', autoReplyDraft: 'auto-draft', autoFollow: 'auto-follow' }[key];
-    if (advancedInput) $(advancedInput).checked = Boolean(settings[key]);
-  } catch (e) {
-    showQuickFeedback(e.message || '保存失败');
-    syncQuickToggleInputs();
-    const advancedInput = { autoLike: 'auto-like', autoReplyDraft: 'auto-draft', autoFollow: 'auto-follow' }[key];
-    if (advancedInput) $(advancedInput).checked = Boolean(settings[key]);
+  autoSaveTimers.set(group, setTimeout(() => {
+    autoSaveTimers.delete(group);
+    updateSaveIndicator();
+    void flushAutoSave(group);
+  }, AUTO_SAVE_DELAY_MS));
+  updateSaveIndicator();
+}
+
+function onSettingChanged(id, group, immediate) {
+  if (group === 'automation') {
+    const feedback = $('automation-feedback');
+    feedback.hidden = true;
+    feedback.textContent = '';
+  }
+  if (id === 'theme-mode') {
+    settings.themeMode = $('theme-mode').value;
+    applyPopupTheme(settings.themeMode);
+    updateOverviewStatus();
+  }
+  if (id === 'ai-key') {
+    pendingClearKey = !$('ai-key').value.trim() && Boolean(settings.aiApiKey);
+    updateKeyState();
+  }
+  if (id === 'follow-target') {
+    $('follow-target-warning').hidden = hasFollowTargets($('follow-target').value) || !$('auto-follow').checked;
+  }
+  if (id === 'auto-follow') {
+    if ($('auto-follow').checked && !hasFollowTargets($('follow-target').value)) {
+      $('auto-follow').checked = false;
+      $('follow-target-warning').hidden = false;
+      showAutomationFeedback('请先填写至少一个关注匹配字符，再开启自动关注。');
+    } else {
+      $('follow-target-warning').hidden = !($('auto-follow').checked && !hasFollowTargets($('follow-target').value));
+    }
+  }
+  scheduleAutoSave(group, immediate);
+}
+
+const AUTO_SAVE_GROUPS = {
+  ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat'],
+  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'own-handles', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-target', 'follow-interval'],
+  display: ['theme-mode', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'badge-style', 'show-bookmarks'],
+};
+
+for (const [group, ids] of Object.entries(AUTO_SAVE_GROUPS)) {
+  for (const id of ids) {
+    const element = $(id);
+    if (!element) continue;
+    const immediateOnChange = ['checkbox', 'select-one'].includes(element.type);
+    if (!immediateOnChange) element.addEventListener('input', () => onSettingChanged(id, group, false));
+    element.addEventListener('change', () => onSettingChanged(id, group, true));
   }
 }
-$('quick-auto-like').addEventListener('change', () => quickToggle('autoLike', $('quick-auto-like').checked));
-$('quick-auto-draft').addEventListener('change', () => quickToggle('autoReplyDraft', $('quick-auto-draft').checked));
-$('quick-auto-follow').addEventListener('change', () => quickToggle('autoFollow', $('quick-auto-follow').checked));
-$('quick-leaderboard').addEventListener('change', () => quickToggle('leaderboardEnabled', $('quick-leaderboard').checked));
-$('leaderboard-count').addEventListener('change', async () => {
-  clearQuickFeedback();
-  const previous = Number(settings.leaderboardCount) || 10;
-  const value = Math.max(5, Math.min(20, Number($('leaderboard-count').value) || 10));
-  try {
-    const result = await savePatch({ leaderboardCount: value }, false);
-    settings = { ...settings, ...(result || { leaderboardCount: value }) };
-    $('leaderboard-count').value = String(settings.leaderboardCount || value);
-  } catch (e) {
-    $('leaderboard-count').value = String(previous);
-    showQuickFeedback(e.message || '保存榜单数量失败');
-  }
-});
-$('auto-like').addEventListener('change', () => { $('quick-auto-like').checked = $('auto-like').checked; });
-$('auto-draft').addEventListener('change', () => { $('quick-auto-draft').checked = $('auto-draft').checked; });
-$('auto-follow').addEventListener('change', () => { $('quick-auto-follow').checked = $('auto-follow').checked; });
 
 async function refreshStatus() {
+
   try {
     const response = await sendMessage({ type: 'XEE_GET_STATUS' });
     if (!response?.ok) throw new Error(response?.error || '状态读取失败');
@@ -468,7 +561,10 @@ async function refreshStatus() {
   }
 }
 
-$('refresh-status').addEventListener('click', refreshStatus);
+setInterval(() => {
+  if (!document.hidden) void refreshStatus();
+}, 15000);
+
 $('open-x').addEventListener('click', async () => {
   await chrome.tabs.create({ url: 'https://x.com/home' });
   window.close();
@@ -477,12 +573,12 @@ $('run-current').addEventListener('click', async () => {
   try {
     const tab = await activeTab();
     if (!tab?.id || !/^https:\/\/(?:www\.)?(?:x\.com|pro\.x\.com)\//i.test(tab.url || '')) {
-      showResult('请先打开 X 时间线，再处理当前帖子。', 'error');
+      showAutomationFeedback('请先打开 X 时间线，再处理当前帖子。', 'error');
       return;
     }
     await chrome.tabs.sendMessage(tab.id, { type: 'XEE_COMMAND', command: 'run-active-post' });
-    showResult('已发送处理指令；回复内容只会写入草稿。', 'success');
-  } catch (e) { showResult(e.message || '无法连接 X 页面', 'error'); }
+    showAutomationFeedback('已发送处理指令；回复内容只会写入草稿。', 'success');
+  } catch (e) { showAutomationFeedback(e.message || '无法连接 X 页面', 'error'); }
 });
 
 $('view-logs').addEventListener('click', async () => {
