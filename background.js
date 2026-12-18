@@ -24,16 +24,10 @@ const DEFAULT_SETTINGS = {
   maxChars: 15,
   autoLike: false,
   autoReplyDraft: false,
-  autoReplyFull: false,
-  dailyReplyLimit: 20,
   dailyLikeLimit: 100,
   chineseOnly: true,
-  replyDelayMinMs: 25000,
-  replyDelayMaxMs: 70000,
   afterReplyLikeWaitMinMs: 2000,
   afterReplyLikeWaitMaxMs: 5000,
-  afterLikeExitWaitMinMs: 3000,
-  afterLikeExitWaitMaxMs: 8000,
   enterPostWaitMinMs: 8000,
   enterPostWaitMaxMs: 13000,
   humanizeAutomation: true,
@@ -43,12 +37,11 @@ const DEFAULT_SETTINGS = {
   humanPauseMaxMs: 18000,
   humanIdleMinMs: 300000,
   humanIdleMaxMs: 600000,
-  followIntervalMinMs: 2000,
-  followIntervalMaxMs: 5000,
+  followIntervalMs: 60000,
   ownHandles: '',
   followTarget: '',
   autoFollow: false,
-  leaderboardEnabled: false,
+  leaderboardEnabled: true,
   leaderboardCount: 10,
   useTemplateOnFailure: false,
 };
@@ -308,8 +301,17 @@ async function runAiPrompt(settings, system, user) {
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
-  const existing = await chrome.storage.sync.get(Object.keys(DEFAULT_SETTINGS));
-  await chrome.storage.sync.set({ ...DEFAULT_SETTINGS, ...existing });
+  const keys = [...Object.keys(DEFAULT_SETTINGS), 'leaderboardAutoEnabled'];
+  const existing = await chrome.storage.sync.get(keys);
+  const shouldEnableLeaderboard = existing.leaderboardAutoEnabled !== true;
+  await chrome.storage.sync.set({
+    ...DEFAULT_SETTINGS,
+    ...existing,
+    // Migrate older installs once so the current-page leaderboard starts enabled;
+    // after this migration the user's own quick-toggle preference is respected.
+    leaderboardEnabled: shouldEnableLeaderboard ? true : existing.leaderboardEnabled !== false,
+    leaderboardAutoEnabled: true,
+  });
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {

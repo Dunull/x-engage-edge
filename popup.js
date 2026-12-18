@@ -20,16 +20,10 @@ const DEFAULTS = {
   aiReplyCount: 5,
   autoLike: false,
   autoReplyDraft: false,
-  autoReplyFull: false,
-  dailyReplyLimit: 20,
   dailyLikeLimit: 100,
   chineseOnly: true,
-  replyDelayMinMs: 25000,
-  replyDelayMaxMs: 70000,
   afterReplyLikeWaitMinMs: 2000,
   afterReplyLikeWaitMaxMs: 5000,
-  afterLikeExitWaitMinMs: 3000,
-  afterLikeExitWaitMaxMs: 8000,
   enterPostWaitMinMs: 8000,
   enterPostWaitMaxMs: 13000,
   humanizeAutomation: true,
@@ -39,12 +33,11 @@ const DEFAULTS = {
   humanPauseMaxMs: 18000,
   humanIdleMinMs: 300000,
   humanIdleMaxMs: 600000,
-  followIntervalMinMs: 2000,
-  followIntervalMaxMs: 5000,
+  followIntervalMs: 60000,
   ownHandles: '',
   followTarget: '',
   autoFollow: false,
-  leaderboardEnabled: false,
+  leaderboardEnabled: true,
   leaderboardCount: 10,
 };
 
@@ -57,9 +50,7 @@ let previousProvider = 'x-grok';
 const $ = (id) => document.getElementById(id);
 
 function hasFollowTargets(value) {
-  return String(value || '').split(/[\s,;]+/)
-    .map((part) => part.replace(/^@/, '').trim().toLowerCase())
-    .some((handle) => /^[a-z0-9_]{1,15}$/.test(handle));
+  return String(value || '').split(/[,;\n]+/).some((part) => part.trim().length > 0);
 }
 
 async function sendMessage(message) {
@@ -116,19 +107,13 @@ function fillForm() {
   setValue('temporary-chat', settings.aiTemporaryChat);
   setValue('auto-like', settings.autoLike);
   setValue('auto-draft', settings.autoReplyDraft);
-  setValue('auto-full', settings.autoReplyFull);
   setValue('chinese-only', settings.chineseOnly);
-  setValue('daily-reply-limit', settings.dailyReplyLimit);
   setValue('daily-like-limit', settings.dailyLikeLimit);
   setValue('own-handles', settings.ownHandles);
   setValue('enter-min', Math.round(Number(settings.enterPostWaitMinMs) / 1000));
   setValue('enter-max', Math.round(Number(settings.enterPostWaitMaxMs) / 1000));
-  setValue('reply-min', Math.round(Number(settings.replyDelayMinMs) / 1000));
-  setValue('reply-max', Math.round(Number(settings.replyDelayMaxMs) / 1000));
   setValue('after-reply-like-min', Math.round(Number(settings.afterReplyLikeWaitMinMs) / 1000));
   setValue('after-reply-like-max', Math.round(Number(settings.afterReplyLikeWaitMaxMs) / 1000));
-  setValue('after-like-exit-min', Math.round(Number(settings.afterLikeExitWaitMinMs) / 1000));
-  setValue('after-like-exit-max', Math.round(Number(settings.afterLikeExitWaitMaxMs) / 1000));
   setValue('humanize-actions', settings.humanizeAutomation !== false);
   setValue('human-action-min', settings.humanActionEveryMin);
   setValue('human-action-max', settings.humanActionEveryMax);
@@ -138,6 +123,7 @@ function fillForm() {
   setValue('human-idle-max', Math.round(Number(settings.humanIdleMaxMs) / 60000));
   setValue('auto-follow', settings.autoFollow);
   setValue('follow-target', settings.followTarget);
+  setValue('follow-interval', Math.round(Number(settings.followIntervalMs) / 1000));
   setValue('leaderboard-count', settings.leaderboardCount);
   setValue('trending-threshold', settings.trending);
   setValue('viral-threshold', settings.viral);
@@ -148,10 +134,8 @@ function fillForm() {
     : '未配置。Grok、Ollama 和 Pollinations 不需要此 Key。';
   $('quick-auto-like').checked = Boolean(settings.autoLike);
   $('quick-auto-draft').checked = Boolean(settings.autoReplyDraft);
-  $('quick-auto-full').checked = Boolean(settings.autoReplyFull);
   $('quick-auto-follow').checked = Boolean(settings.autoFollow);
   $('quick-leaderboard').checked = Boolean(settings.leaderboardEnabled);
-  $('full-auto-warning').hidden = !settings.autoReplyFull;
   $('follow-target-warning').hidden = !(settings.autoFollow && !hasFollowTargets(settings.followTarget));
   renderTemplatePicker();
   updateProviderFields();
@@ -327,19 +311,13 @@ function buildAutomationPatch() {
   return {
     autoLike: $('auto-like').checked,
     autoReplyDraft: $('auto-draft').checked,
-    autoReplyFull: $('auto-full').checked,
     chineseOnly: $('chinese-only').checked,
-    dailyReplyLimit: Math.max(1, Math.min(500, number('daily-reply-limit', 20))),
     dailyLikeLimit: Math.max(1, Math.min(2000, number('daily-like-limit', 100))),
     ownHandles: $('own-handles').value.trim(),
     enterPostWaitMinMs: seconds('enter-min', 8000),
     enterPostWaitMaxMs: seconds('enter-max', 13000),
-    replyDelayMinMs: seconds('reply-min', 25000),
-    replyDelayMaxMs: seconds('reply-max', 70000),
     afterReplyLikeWaitMinMs: seconds('after-reply-like-min', 2000),
     afterReplyLikeWaitMaxMs: seconds('after-reply-like-max', 5000),
-    afterLikeExitWaitMinMs: seconds('after-like-exit-min', 3000),
-    afterLikeExitWaitMaxMs: seconds('after-like-exit-max', 8000),
     humanizeAutomation: $('humanize-actions').checked,
     humanActionEveryMin: Math.max(1, Math.min(50, number('human-action-min', 3))),
     humanActionEveryMax: Math.max(1, Math.min(50, number('human-action-max', 6))),
@@ -349,6 +327,7 @@ function buildAutomationPatch() {
     humanIdleMaxMs: Math.max(60000, minutes('human-idle-max', 600000)),
     autoFollow: $('auto-follow').checked,
     followTarget: $('follow-target').value.trim(),
+    followIntervalMs: Math.max(1000, Math.min(3600000, seconds('follow-interval', 60000))),
   };
 }
 
@@ -365,10 +344,6 @@ function buildBadgePatch() {
   };
 }
 
-function confirmFullAutoReply() {
-  return window.confirm('全自动回复会直接发布第一条 AI 候选。确认已设置每日上限和延迟，并愿意承担发布风险吗？');
-}
-
 function showAutomationFeedback(message, kind = 'error') {
   const node = $('automation-feedback');
   node.hidden = false;
@@ -379,10 +354,8 @@ function showAutomationFeedback(message, kind = 'error') {
 function syncQuickToggleInputs() {
   $('quick-auto-like').checked = Boolean(settings.autoLike);
   $('quick-auto-draft').checked = Boolean(settings.autoReplyDraft);
-  $('quick-auto-full').checked = Boolean(settings.autoReplyFull);
   $('quick-auto-follow').checked = Boolean(settings.autoFollow);
   $('quick-leaderboard').checked = Boolean(settings.leaderboardEnabled);
-  $('full-auto-warning').hidden = !settings.autoReplyFull;
   $('follow-target-warning').hidden = !(settings.autoFollow && !hasFollowTargets(settings.followTarget));
 }
 
@@ -390,16 +363,8 @@ function syncAutomationQuickInputs() {
   syncQuickToggleInputs();
   $('auto-like').checked = Boolean(settings.autoLike);
   $('auto-draft').checked = Boolean(settings.autoReplyDraft);
-  $('auto-full').checked = Boolean(settings.autoReplyFull);
   $('auto-follow').checked = Boolean(settings.autoFollow);
 }
-
-$('auto-full').addEventListener('change', () => {
-  if ($('auto-full').checked && !settings.autoReplyFull && !confirmFullAutoReply()) {
-    $('auto-full').checked = false;
-  }
-  $('quick-auto-full').checked = $('auto-full').checked;
-});
 
 $('save-automation').addEventListener('click', async () => {
   const button = $('save-automation');
@@ -409,7 +374,7 @@ $('save-automation').addEventListener('click', async () => {
     if (patch.autoFollow && !hasFollowTargets(patch.followTarget)) {
       activateTab('automation');
       $('follow-target').focus();
-      throw new Error('请先填写至少一个有效的 X 用户名，再保存全自动关注设置。');
+      throw new Error('请先填写至少一个关注匹配字符，再保存自动关注设置。');
     }
     const next = await savePatch(patch);
     syncAutomationQuickInputs();
@@ -446,33 +411,25 @@ async function quickToggle(key, value) {
     $('follow-target-warning').hidden = false;
     activateTab('automation');
     $('follow-target').focus();
-    showQuickFeedback('请先在「自动化」设置中填写有效的关注用户名，再开启全自动关注。');
-    showAutomationFeedback('请先填写有效的关注用户名并保存，再开启全自动关注。');
+    showQuickFeedback('请先在「自动化」设置中填写关注匹配字符，再开启全自动关注。');
+    showAutomationFeedback('请先填写关注匹配字符并保存，再开启全自动关注。');
     return;
   }
   try {
     const result = await savePatch({ [key]: value }, false);
     settings = { ...settings, ...(result || {}) };
     syncQuickToggleInputs();
-    const advancedInput = { autoLike: 'auto-like', autoReplyDraft: 'auto-draft', autoReplyFull: 'auto-full', autoFollow: 'auto-follow' }[key];
+    const advancedInput = { autoLike: 'auto-like', autoReplyDraft: 'auto-draft', autoFollow: 'auto-follow' }[key];
     if (advancedInput) $(advancedInput).checked = Boolean(settings[key]);
   } catch (e) {
     showQuickFeedback(e.message || '保存失败');
     syncQuickToggleInputs();
-    const advancedInput = { autoLike: 'auto-like', autoReplyDraft: 'auto-draft', autoReplyFull: 'auto-full', autoFollow: 'auto-follow' }[key];
+    const advancedInput = { autoLike: 'auto-like', autoReplyDraft: 'auto-draft', autoFollow: 'auto-follow' }[key];
     if (advancedInput) $(advancedInput).checked = Boolean(settings[key]);
   }
 }
 $('quick-auto-like').addEventListener('change', () => quickToggle('autoLike', $('quick-auto-like').checked));
 $('quick-auto-draft').addEventListener('change', () => quickToggle('autoReplyDraft', $('quick-auto-draft').checked));
-$('quick-auto-full').addEventListener('change', () => {
-  const enabled = $('quick-auto-full').checked;
-  if (enabled && !settings.autoReplyFull && !confirmFullAutoReply()) {
-    $('quick-auto-full').checked = Boolean(settings.autoReplyFull);
-    return;
-  }
-  quickToggle('autoReplyFull', enabled);
-});
 $('quick-auto-follow').addEventListener('change', () => quickToggle('autoFollow', $('quick-auto-follow').checked));
 $('quick-leaderboard').addEventListener('change', () => quickToggle('leaderboardEnabled', $('quick-leaderboard').checked));
 $('leaderboard-count').addEventListener('change', async () => {
