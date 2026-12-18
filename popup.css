@@ -67,6 +67,12 @@ button { cursor: pointer; }
 .switch input:checked + span::before { transform: translateX(14px); }
 .switch input:focus-visible + span { outline: 2px solid #9779e4; outline-offset: 2px; }
 .quick-warning { padding: 8px 0 10px; color: #9a5217; font-size: 10px; }
+.control-row.high-risk strong { color: #a3453b; }
+.quick-subrow { display: flex; align-items: center; justify-content: flex-end; gap: 7px; min-height: 38px; color: var(--muted); font-size: 10px; }
+.quick-subrow select { width: 64px; min-height: 27px; padding: 4px 7px; color: #5d4d7e; }
+.quick-feedback { padding: 0 0 9px; color: #9a5217; font-size: 10px; line-height: 1.4; }
+.quick-feedback[data-kind="error"] { color: #a3453b; }
+.quick-feedback[data-kind="success"] { color: #3a7854; }
 .button-row { display: flex; gap: 9px; margin-top: 12px; }
 .button { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 13px; border: 1px solid transparent; border-radius: 9px; font-size: 11px; font-weight: 700; transition: background .15s ease, border-color .15s ease, transform .12s ease; }
 .button:active { transform: translateY(1px); }

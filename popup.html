@@ -31,9 +31,15 @@
         <article class="stat-card"><span class="stat-icon orange">♥</span><div><small>今日点赞</small><strong id="like-count">0</strong></div></article>
       </div>
       <div class="quick-controls">
-        <div class="control-row"><div><strong>自动点赞</strong><small>对时间线帖子点赞，不处理自己的帖子</small></div><label class="switch"><input id="quick-auto-like" type="checkbox"><span></span></label></div>
-        <div class="control-row"><div><strong>AI 回复草稿</strong><small>生成并填入回复框，不会自动发送</small></div><label class="switch"><input id="quick-auto-draft" type="checkbox"><span></span></label></div>
-        <div class="quick-warning" id="full-auto-warning" hidden>自动发送已开启。请在「自动化」设置中确认每日上限和延迟。</div>
+        <div class="control-row"><div><strong>自动点赞</strong><small>对时间线帖子点赞，不处理自己的帖子</small></div><label class="switch"><input id="quick-auto-like" type="checkbox" aria-label="自动点赞"><span></span></label></div>
+        <div class="control-row"><div><strong>AI 回复草稿</strong><small>生成并填入回复框，不会自动发送</small></div><label class="switch"><input id="quick-auto-draft" type="checkbox" aria-label="AI 回复草稿"><span></span></label></div>
+        <div class="control-row high-risk"><div><strong>全自动回复</strong><small>按配置生成并自动发布；开启前会再次确认</small></div><label class="switch"><input id="quick-auto-full" type="checkbox" aria-label="全自动回复"><span></span></label></div>
+        <div class="quick-warning" id="full-auto-warning" hidden>自动发送已开启。请确认每日上限、回复延迟和内容风险。</div>
+        <div class="control-row"><div><strong>自动关注目标用户</strong><small>仅关注「自动化」中配置的用户名</small></div><label class="switch"><input id="quick-auto-follow" type="checkbox" aria-label="自动关注目标用户"><span></span></label></div>
+        <div class="quick-warning" id="follow-target-warning" hidden>请先到「自动化」设置添加至少一个关注用户名。</div>
+        <div class="control-row"><div><strong>本页热度榜</strong><small>按已加载帖子浏览速度排名，可拖动/收起</small></div><label class="switch"><input id="quick-leaderboard" type="checkbox" aria-label="本页热度榜"><span></span></label></div>
+        <div class="quick-subrow"><label for="leaderboard-count">显示前</label><select id="leaderboard-count"><option value="5">5</option><option value="10">10</option><option value="20">20</option></select><span>条</span></div>
+        <div class="quick-feedback" id="quick-feedback" hidden></div>
       </div>
       <div class="button-row">
         <button class="button button-primary" id="open-x">打开 X</button>
@@ -78,7 +84,7 @@
       <div class="settings-card">
         <div class="control-row"><div><strong>全自动点赞</strong><small>可用 Alt + Shift + L 切换</small></div><label class="switch"><input id="auto-like" type="checkbox"><span></span></label></div>
         <div class="control-row"><div><strong>自动生成回复草稿</strong><small>不点击发送；可用 Alt + Shift + R 切换</small></div><label class="switch"><input id="auto-draft" type="checkbox"><span></span></label></div>
-        <div class="control-row high-risk"><div><strong>全自动回复（自动发送）</strong><small>开启后会发布第一条 AI 候选，请谨慎使用</small></div><label class="switch"><input id="auto-full" type="checkbox"><span></span></label></div>
+        <div class="control-row high-risk"><div><strong>全自动回复（自动发送）</strong><small>开启后会发布第一条 AI 候选，请谨慎使用</small></div><label class="switch"><input id="auto-full" type="checkbox" aria-label="全自动回复"><span></span></label></div>
         <div class="control-row"><div><strong>仅处理中文帖子</strong><small>未检测到中文字符时跳过自动回复</small></div><label class="switch"><input id="chinese-only" type="checkbox"><span></span></label></div>
       </div>
       <div class="settings-card">
@@ -122,9 +128,10 @@
         </div>
       </div>
       <div class="settings-card">
-        <div class="control-row"><div><strong>自动关注指定用户</strong><small>只会关注列表中完全匹配的用户名</small></div><label class="switch"><input id="auto-follow" type="checkbox"><span></span></label></div>
-        <label class="field"><span>关注用户名（逗号分隔）</span><input id="follow-target" type="text" placeholder="例如：example, another_user"></label>
+        <div class="control-row"><div><strong>自动关注指定用户</strong><small>只会关注列表中完全匹配的用户名</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注指定用户"><span></span></label></div>
+        <label class="field"><span>关注用户名（逗号分隔）</span><input id="follow-target" type="text" placeholder="例如：example, another_user"><small>开启自动关注前至少填写一个用户名；扩展会扫描当前时间线并在发现匹配作者时关注。</small></label>
       </div>
+      <div class="test-result" id="automation-feedback" hidden></div>
       <button class="button button-primary full-width" id="save-automation">保存自动化设置</button>
       <p class="safety-note">自动化默认关闭。全自动点赞、随机延迟、真人节奏和自动发送均可分别配置；建议先用草稿模式验证。</p>
     </section>
