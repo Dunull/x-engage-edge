@@ -32,7 +32,7 @@
 .xee-heat-badge.xee-badge--orange { color: #c2410c; background: rgba(234, 88, 12, .25); }
 .xee-heat-badge.xee-badge--red { color: #b91c1c; background: rgba(220, 38, 38, .25); }
 .xee-heat-badge.xee-badge--wilted { color: #66525c; background: rgba(129, 104, 116, .22); }
-.xee-heat-badge:not([data-style="inline-classic"]).xee-badge--wilted::after { content: attr(data-label) " · " attr(data-velocity) "/h"; }
+.xee-heat-badge.xee-badge--wilted::after { content: ""; }
 .xee-heat-badge.xee-no-data { color: var(--xee-heat-fg, #777b80); border: 1px solid var(--xee-heat-border, transparent); background: var(--xee-heat-bg, #f1f2f3); font-weight: 500; }
 
 .xee-heat-badge[data-style="inline-classic"] {
@@ -55,7 +55,7 @@
 .xee-heat-badge[data-style="inline-classic"].xee-badge--orange { color: #ff9800; }
 .xee-heat-badge[data-style="inline-classic"].xee-badge--red { color: #f44336; }
 .xee-heat-badge[data-style="inline-classic"].xee-badge--wilted { color: #806b74; }
-.xee-heat-badge[data-style="inline-classic"].xee-badge--wilted::before { content: attr(data-prefix) " " attr(data-label) " · " attr(data-velocity) "/h"; }
+.xee-heat-badge[data-style="inline-classic"].xee-badge--wilted::before { content: attr(data-prefix); }
 
 .xee-heat-badge[data-style="pill-icon"]::before {
   content: "";

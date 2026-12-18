@@ -4,7 +4,7 @@
 const DEFAULT_SETTINGS = {
   trending: 1000,
   viral: 10000,
-  wiltedThreshold: 20,
+  lowVelocityThreshold: 20,
   badgeStyle: 'pill-solid',
   showBookmarkCount: true,
   aiProvider: 'x-grok',
@@ -56,9 +56,17 @@ function todayKey() {
 }
 
 async function getSettings() {
-  const sync = await chrome.storage.sync.get(DEFAULT_SETTINGS);
+  const syncKeys = [...Object.keys(DEFAULT_SETTINGS), 'wiltedThreshold'];
+  const sync = await chrome.storage.sync.get(syncKeys);
   const local = await chrome.storage.local.get(['aiApiKey']);
   const merged = { ...DEFAULT_SETTINGS, ...sync };
+  // Keep existing installs' configured cutoff when upgrading from the former
+  // heat-score setting; its new meaning is views per hour.
+  if (!Object.prototype.hasOwnProperty.call(sync, 'lowVelocityThreshold')
+    && Object.prototype.hasOwnProperty.call(sync, 'wiltedThreshold')) {
+    const legacyThreshold = Number(sync.wiltedThreshold);
+    if (Number.isFinite(legacyThreshold) && legacyThreshold >= 0) merged.lowVelocityThreshold = legacyThreshold;
+  }
   merged.aiApiKey = local.aiApiKey || '';
   return merged;
 }
@@ -70,8 +78,25 @@ async function saveSettings(patch) {
   return getSettings();
 }
 
+function normalizeLastAiRequest(value) {
+  const raw = String(value || '');
+  if (!raw) return '';
+  try { return JSON.stringify(JSON.parse(raw), null, 2); }
+  catch (_) { return JSON.stringify({ legacyRequest: raw }, null, 2); }
+}
+
+function formatLastAiRequest(value) {
+  const normalized = normalizeLastAiRequest(value);
+  return normalized ? `(${normalized})` : '';
+}
+
 async function getStatus() {
   const local = await chrome.storage.local.get(['daily', 'lastAiReq', 'lastAiResp', 'lastAiName', 'logs', 'followCooldownUntil']);
+  const normalizedAiRequest = normalizeLastAiRequest(local.lastAiReq);
+  if (normalizedAiRequest && normalizedAiRequest !== local.lastAiReq) {
+    await chrome.storage.local.set({ lastAiReq: normalizedAiRequest });
+  }
+  const lastAiReq = formatLastAiRequest(normalizedAiRequest);
   const daily = local.daily || {};
   if (daily.date !== todayKey()) {
     daily.date = todayKey();
@@ -88,7 +113,7 @@ async function getStatus() {
     likeCount: daily.likeCount || 0,
     followCooldownUntil: Math.max(0, Number(local.followCooldownUntil) || 0),
     doneCount: Object.keys(daily.done || {}).length,
-    lastAiReq: local.lastAiReq || '',
+    lastAiReq,
     lastAiResp: local.lastAiResp || '',
     lastAiName: local.lastAiName || '',
     logs: local.logs || [],
@@ -110,6 +135,28 @@ async function appendLog(line) {
   arr.push(`${new Date().toLocaleTimeString()}  ${line}`);
   while (arr.length > 200) arr.shift();
   await chrome.storage.local.set({ logs: arr });
+}
+
+function sanitizeAiEndpoint(endpoint) {
+  try {
+    const url = new URL(String(endpoint || ''));
+    url.username = '';
+    url.password = '';
+    for (const key of Array.from(url.searchParams.keys())) {
+      if (/key|token|secret|auth/i.test(key)) url.searchParams.delete(key);
+    }
+    return url.href;
+  } catch (_) { return String(endpoint || '').slice(0, 500); }
+}
+
+async function recordLastAiRequest(request) {
+  let text;
+  try { text = JSON.stringify(request, null, 2); }
+  catch (_) { text = JSON.stringify({ request: '[unserializable]' }, null, 2); }
+  if (text.length > 100000) {
+    text = JSON.stringify({ truncated: true, preview: text.slice(0, 99000) }, null, 2);
+  }
+  await chrome.storage.local.set({ lastAiReq: text });
 }
 
 function validTweetId(tweetId) {
@@ -195,14 +242,24 @@ async function askGemini(settings, system, user) {
   if (!key) throw new Error('Gemini 需要在设置中填写 API Key。');
   let model = String(settings.aiModel || 'gemini-2.5-flash').replace(/^models\//, '');
   if (!model || model === 'openai') model = 'gemini-2.5-flash';
-  const response = await fetchText(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const requestBody = {
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [{ role: 'user', parts: [{ text: user }] }],
+    generationConfig: { temperature: 1.1, maxOutputTokens: 768 },
+  };
+  await recordLastAiRequest({
+    provider: 'Gemini',
+    method: 'POST',
+    endpoint: sanitizeAiEndpoint(endpoint),
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': '[REDACTED]' },
+    body: requestBody,
+  });
+  const response = await fetchText(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: 'user', parts: [{ text: user }] }],
-      generationConfig: { temperature: 1.1, maxOutputTokens: 768 },
-    }),
+    body: JSON.stringify(requestBody),
   }, 30000);
   if (response.status >= 300) throw new Error(`Gemini HTTP ${response.status}: ${response.text.slice(0, 180)}`);
   const json = JSON.parse(response.text);
@@ -217,13 +274,26 @@ async function askOpenAICompat(settings, system, user) {
   const headers = { 'content-type': 'application/json' };
   const key = cleanKey(settings.aiApiKey);
   if (key) headers.authorization = `Bearer ${key}`;
-  const response = await fetchText(`${base}/chat/completions`, {
+  const endpoint = `${base}/chat/completions`;
+  const requestBody = {
+    model: settings.aiModel || 'gpt-4o-mini',
+    messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+    temperature: 1.1,
+  };
+  await recordLastAiRequest({
+    provider: 'OpenAI-compatible',
+    method: 'POST',
+    endpoint: sanitizeAiEndpoint(endpoint),
+    credentials: 'same-origin',
+    headers: {
+      'content-type': 'application/json',
+      ...(key ? { authorization: 'Bearer [REDACTED]' } : {}),
+    },
+    body: requestBody,
+  });
+  const response = await fetchText(endpoint, {
     method: 'POST', headers,
-    body: JSON.stringify({
-      model: settings.aiModel || 'gpt-4o-mini',
-      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-      temperature: 1.1,
-    }),
+    body: JSON.stringify(requestBody),
   }, 30000);
   if (response.status >= 300) throw new Error(`AI HTTP ${response.status}: ${response.text.slice(0, 180)}`);
   const json = JSON.parse(response.text);
@@ -234,14 +304,22 @@ async function askOpenAICompat(settings, system, user) {
 
 async function askOllama(settings, system, user) {
   const url = settings.aiOllamaUrl || 'http://127.0.0.1:11434/api/generate';
+  const requestBody = { model: settings.aiOllamaModel || 'qwen2.5:3b', prompt: `${system}\n${user}`, stream: false, options: { temperature: 1.0 } };
+  await recordLastAiRequest({
+    provider: 'Ollama',
+    method: 'POST',
+    endpoint: sanitizeAiEndpoint(url),
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: requestBody,
+  });
   const response = await fetchText(url, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: settings.aiOllamaModel || 'qwen2.5:3b', prompt: `${system}\n${user}`, stream: false, options: { temperature: 1.0 } }),
+    body: JSON.stringify(requestBody),
   }, 45000);
   if (response.status >= 300) throw new Error(`Ollama HTTP ${response.status}: ${response.text.slice(0, 160)}`);
   return JSON.parse(response.text)?.response || '';
 }
-
 async function ollamaAlive(settings) {
   try {
     let base = settings.aiOllamaUrl || 'http://127.0.0.1:11434/api/generate';
@@ -255,22 +333,30 @@ async function ollamaAlive(settings) {
 async function askPollinations(settings, system, user) {
   const model = settings.aiModel && !String(settings.aiModel).includes('gemini') ? settings.aiModel : 'openai';
   const seed = Math.floor(Math.random() * 999983);
-  const requestBody = JSON.stringify({
+  const requestBody = {
     model,
     messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
     temperature: 1.15,
     seed,
     private: true,
+  };
+  const endpoint = 'https://text.pollinations.ai/openai?referrer=x-engage-edge';
+  await recordLastAiRequest({
+    provider: 'Pollinations',
+    method: 'POST',
+    endpoint: sanitizeAiEndpoint(endpoint),
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: requestBody,
   });
-  const response = await fetchText('https://text.pollinations.ai/openai?referrer=x-engage-edge', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: requestBody,
+  const response = await fetchText(endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(requestBody),
   }, 30000);
   if (response.status === 402 || response.status === 429) throw new Error('Pollinations 限流，请稍后再试。');
   if (response.status >= 300) throw new Error(`Pollinations HTTP ${response.status}: ${response.text.slice(0, 160)}`);
   const json = JSON.parse(response.text);
   return json?.choices?.[0]?.message?.content || '';
 }
-
 function templateReply() {
   const replies = ['哈哈哈有道理', '这个真不错', '太真实了', '学到了，谢谢分享', '我也这么觉得', '哈哈哈同感'];
   return replies[Math.floor(Math.random() * replies.length)];
@@ -315,12 +401,21 @@ async function runAiPrompt(settings, system, user) {
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
-  const keys = [...Object.keys(DEFAULT_SETTINGS), 'leaderboardAutoEnabled'];
+  const keys = [...Object.keys(DEFAULT_SETTINGS), 'leaderboardAutoEnabled', 'wiltedThreshold'];
   const existing = await chrome.storage.sync.get(keys);
   const shouldEnableLeaderboard = existing.leaderboardAutoEnabled !== true;
+  const storedLowThreshold = Number(existing.lowVelocityThreshold);
+  const legacyLowThreshold = Number(existing.wiltedThreshold);
+  const lowVelocityThreshold = existing.lowVelocityThreshold !== undefined
+    && Number.isFinite(storedLowThreshold) && storedLowThreshold >= 0
+    ? storedLowThreshold
+    : Number.isFinite(legacyLowThreshold) && legacyLowThreshold >= 0
+      ? legacyLowThreshold
+      : DEFAULT_SETTINGS.lowVelocityThreshold;
   await chrome.storage.sync.set({
     ...DEFAULT_SETTINGS,
     ...existing,
+    lowVelocityThreshold,
     // Migrate older installs once so the current-page leaderboard starts enabled;
     // after this migration the user's own quick-toggle preference is respected.
     leaderboardEnabled: shouldEnableLeaderboard ? true : existing.leaderboardEnabled !== false,
@@ -345,16 +440,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const current = await getSettings();
         const { sys, usr } = message.payload || {};
         if (!sys || !usr || String(usr).length > 12000) throw new Error('AI 提示内容为空或过长。');
-        await chrome.storage.local.set({ lastAiReq: `[${current.aiProvider}] ${current.aiModel}\n\n${usr}` });
-        const text = await runAiPrompt(current, String(sys).slice(0, 4000), String(usr));
+        const systemPrompt = String(sys).slice(0, 4000);
+        const userPrompt = String(usr);
+        await recordLastAiRequest({
+          provider: current.aiProvider,
+          model: current.aiModel,
+          systemPrompt,
+          userPrompt,
+        });
+        const text = await runAiPrompt(current, systemPrompt, userPrompt);
         sendResponse({ ok: true, text });
       } else if (message.type === 'XEE_TEST_AI') {
         const current = await getSettings();
-        const text = await runAiPrompt(current, '你是社交平台上的普通网友，只输出一条自然简短的测试回复。', '测试帖子：今天天气不错');
+        const systemPrompt = '你是社交平台上的普通网友，只输出一条自然简短的测试回复。';
+        const userPrompt = '测试帖子：今天天气不错';
+        await recordLastAiRequest({
+          provider: current.aiProvider,
+          model: current.aiModel,
+          systemPrompt,
+          userPrompt,
+        });
+        const text = await runAiPrompt(current, systemPrompt, userPrompt);
         sendResponse({ ok: true, text });
       } else if (message.type === 'XEE_AI_TRACE') {
         const text = String(message.text || '').slice(0, 20000);
-        if (message.stage === 'request') await chrome.storage.local.set({ lastAiReq: `[${String(message.name || 'AI').slice(0, 50)}]\\n\\n${text}` });
+        if (message.stage === 'request') {
+          const request = message.request && typeof message.request === 'object'
+            ? message.request
+            : { provider: String(message.name || 'AI').slice(0, 50), prompt: text };
+          await recordLastAiRequest(request);
+        }
         if (message.stage === 'response') await chrome.storage.local.set({ lastAiName: String(message.name || 'AI').slice(0, 50), lastAiResp: text });
         sendResponse({ ok: true });
       } else if (message.type === 'XEE_LOG') {

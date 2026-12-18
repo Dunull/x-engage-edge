@@ -1,7 +1,7 @@
 const DEFAULTS = {
   trending: 1000,
   viral: 10000,
-  wiltedThreshold: 20,
+  lowVelocityThreshold: 20,
   badgeStyle: 'pill-solid',
   showBookmarkCount: true,
   aiProvider: 'x-grok',
@@ -212,7 +212,7 @@ function fillForm() {
   setValue('theme-mode', settings.themeMode || 'system');
   setValue('trending-threshold', settings.trending);
   setValue('viral-threshold', settings.viral);
-  setValue('wilted-threshold', settings.wiltedThreshold);
+  setValue('low-velocity-threshold', settings.lowVelocityThreshold);
   setValue('badge-style', settings.badgeStyle);
   setValue('show-bookmarks', settings.showBookmarkCount);
   updateKeyState();
@@ -445,15 +445,15 @@ function buildBadgePatch() {
     const value = Number($(id).value);
     return Number.isFinite(value) && value > 0 ? value : fallback;
   };
-  const rawWilted = $('wilted-threshold').value.trim();
-  const wiltedValue = rawWilted === '' ? 20 : Number(rawWilted);
+  const rawLowVelocity = $('low-velocity-threshold').value.trim();
+  const lowVelocityValue = rawLowVelocity === '' ? 20 : Number(rawLowVelocity);
   return {
     themeMode: $('theme-mode').value,
     leaderboardEnabled: $('leaderboard-enabled').checked,
     leaderboardCount: Math.max(5, Math.min(20, Number($('leaderboard-count').value) || 10)),
     trending: Math.max(1, number('trending-threshold', 1000)),
     viral: Math.max(1, number('viral-threshold', 10000)),
-    wiltedThreshold: Math.max(0, Math.min(100, Number.isFinite(wiltedValue) ? wiltedValue : 20)),
+    lowVelocityThreshold: Math.max(0, Number.isFinite(lowVelocityValue) ? lowVelocityValue : 20),
     badgeStyle: $('badge-style').value,
     showBookmarkCount: $('show-bookmarks').checked,
   };
@@ -571,7 +571,7 @@ function onSettingChanged(id, group, immediate) {
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat'],
   automation: ['auto-like', 'auto-draft', 'auto-reply-full', 'chinese-only', 'daily-like-limit', 'own-handles', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'auto-follow-full', 'follow-target', 'follow-interval'],
-  display: ['theme-mode', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'wilted-threshold', 'badge-style', 'show-bookmarks'],
+  display: ['theme-mode', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'badge-style', 'show-bookmarks'],
 };
 
 for (const [group, ids] of Object.entries(AUTO_SAVE_GROUPS)) {

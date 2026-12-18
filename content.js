@@ -8,7 +8,7 @@
   const SETTINGS_DEFAULTS = {
     trending: 1000,
     viral: 10000,
-    wiltedThreshold: 20,
+    lowVelocityThreshold: 20,
     badgeStyle: 'pill-solid',
     showBookmarkCount: true,
     aiProvider: 'x-grok',
@@ -615,18 +615,22 @@
       const context = request?.context || activeFollowRateContext;
       const relatedToFollow = isFollowOperationUrl(url)
         || Boolean(request?.context && request.method === 'POST');
-      if (!relatedToFollow) return;
-      const status = Number(response?.status) || 0;
-      const remaining = String(responseHeader(response, 'x-rate-limit-remaining') || '').trim();
-      const statusSignal = status === 429 ? 'HTTP 429' : remaining === '0' ? 'x-rate-limit-remaining: 0' : '';
-      if (statusSignal) noteFollowRateLimit(statusSignal, context);
+      const isTweetResponse = TWEET_GRAPHQL_RESPONSE_RE.test(String(url || ''));
+      if (!relatedToFollow && !isTweetResponse) return;
+      if (relatedToFollow) {
+        const status = Number(response?.status) || 0;
+        const remaining = String(responseHeader(response, 'x-rate-limit-remaining') || '').trim();
+        const statusSignal = status === 429 ? 'HTTP 429' : remaining === '0' ? 'x-rate-limit-remaining: 0' : '';
+        if (statusSignal) noteFollowRateLimit(statusSignal, context);
+      }
       try {
         const copy = response?.clone?.();
         const jsonPromise = copy ? copy.json() : response?.json ? Promise.resolve(response.json()) : Promise.resolve(null);
         jsonPromise.then((payload) => {
-          if (TWEET_GRAPHQL_RESPONSE_RE.test(String(url || ''))) walkGraphql(payload);
+          if (isTweetResponse) walkGraphql(payload);
+          if (!relatedToFollow) return;
           const signal = rateLimitSignalFromPayload(payload);
-          if (signal && relatedToFollow) noteFollowRateLimit(signal, context);
+          if (signal) noteFollowRateLimit(signal, context);
         }).catch(() => {});
       } catch (_) {}
     });
@@ -758,13 +762,14 @@
     return { velocity, score };
   }
 
-  function tierFor(velocity, heatScore = null) {
-    const configuredWilted = Number(settings.wiltedThreshold);
-    const wiltedThreshold = Number.isFinite(configuredWilted)
-      ? Math.max(0, Math.min(100, configuredWilted)) : 20;
-    if (heatScore !== null && heatScore !== undefined
-      && Number.isFinite(Number(heatScore)) && Number(heatScore) <= wiltedThreshold) {
-      return { icon: '🥀', label: '枯萎的草', tier: 'wilted' };
+  function tierFor(velocity) {
+    const configuredLowVelocity = Number(settings.lowVelocityThreshold);
+    const lowVelocityThreshold = Number.isFinite(configuredLowVelocity)
+      ? Math.max(0, configuredLowVelocity) : 20;
+    const parsedVelocity = Number(velocity);
+    if (velocity !== null && velocity !== undefined
+      && Number.isFinite(parsedVelocity) && parsedVelocity <= lowVelocityThreshold) {
+      return { icon: '🥀', label: '低速', tier: 'wilted' };
     }
     if (velocity >= Number(settings.viral || 10000)) return { icon: '🔥', label: '爆热', tier: 'viral' };
     if (velocity >= Number(settings.trending || 1000)) return { icon: '🚀', label: '上升', tier: 'trending' };
@@ -799,16 +804,14 @@
     if (!heat) {
       badge.classList.add('xee-no-data');
       delete badge.dataset.prefix;
-      delete badge.dataset.label;
       delete badge.dataset.velocity;
       badge.textContent = '热度待获取';
       badge.title = 'X 尚未在此页面提供浏览量，获取到浏览量后会显示每小时浏览速度。';
     } else {
-      const tier = tierFor(heat.velocity, heat.score);
+      const tier = tierFor(heat.velocity);
       const color = tier.tier === 'viral' ? 'red' : tier.tier === 'trending' ? 'orange' : tier.tier === 'wilted' ? 'wilted' : 'green';
       badge.classList.add(`xee-tier-${tier.tier}`, `xee-badge--${color}`);
       badge.dataset.prefix = tier.icon;
-      badge.dataset.label = tier.label;
       badge.dataset.velocity = formatCount(heat.velocity);
       badge.textContent = '';
       badge.title = `${tier.label} · ${formatCount(data.views)} 次浏览 · ${formatCount(heat.velocity)} 次浏览/小时 · 热度指数 ${heat.score}/100${settings.showBookmarkCount === false ? '' : ` · ${formatCount(data.bookmarks || 0)} 书签`}`;
@@ -976,7 +979,7 @@
   }
 
   const REPLY_EDITOR_SELECTOR = '[data-testid="tweetTextarea_0"][contenteditable="true"], div[role="textbox"][contenteditable="true"], textarea[placeholder], textarea[aria-label]';
-  const REPLY_SUBMIT_SELECTOR = 'button[data-testid*="tweetButton"], [role="button"][data-testid*="tweetButton"], [data-composer] button[type="submit"], form button[type="submit"], [data-composer] button[data-slot="xds-button"].bg-btn-primary, form button[data-slot="xds-button"].bg-btn-primary';
+  const REPLY_SUBMIT_SELECTOR = 'button[data-testid*="tweetButton"], [role="button"][data-testid*="tweetButton"], button[type="submit"], [role="button"][type="submit"], [data-composer] button[data-slot="xds-button"].bg-btn-primary, form button[data-slot="xds-button"].bg-btn-primary';
   let lastReplyTargetArticle = null;
   let lastReplyTargetId = '';
   let lastReplyClickAt = 0;
@@ -1081,32 +1084,57 @@
   }
 
   function findComposerSubmitButton(composerRoot, editor) {
-    // X's modal has unstable generated IDs; prefer the editor's stable
-    // data-composer/form boundary, with a dialog-level semantic fallback.
-    const scopedRoot = editor.closest('[data-composer]') || editor.closest('form');
+    // Avoid generated IDs: bind the send control to the editor's stable
+    // composer/form boundary and only fall back within the same dialog.
+    const editorComposer = editor.closest('[data-composer]');
+    const editorForm = editor.closest('form');
+    const scopedRoot = editorComposer || editorForm;
     const scope = scopedRoot && composerRoot.contains(scopedRoot) ? scopedRoot : composerRoot;
     const candidates = Array.from(scope.querySelectorAll('button, [role="button"]'))
       .filter((button) => button.getClientRects().length > 0);
+    const isSemanticSubmit = (button) => {
+      const labels = [button.getAttribute('aria-label'), button.getAttribute('data-testid'), button.textContent]
+        .map((value) => String(value || '').replace(/\s+/g, ' ').trim());
+      return labels.some((label) => /^(?:(?:reply|post|tweet)(?:\s+(?:reply|to\b.*))?|send(?:\s+reply)?|回复|回覆|发布|發佈|发帖|發帖|回应|回應)$/i.test(label));
+    };
     const exact = candidates.find((button) => button.matches(REPLY_SUBMIT_SELECTOR));
     if (exact) return exact;
-
-    const semantic = candidates.find((button) => {
-      const label = `${button.getAttribute('aria-label') || ''} ${button.getAttribute('data-testid') || ''} ${button.textContent || ''}`
-        .replace(/\s+/g, ' ').trim();
-      return /^(?:reply|post|tweet|回复|回覆|发布|發佈|发帖|發帖|回应|回應)$/i.test(label);
-    });
+    const semantic = candidates.find(isSemanticSubmit);
     if (semantic) return semantic;
-    if (scope === composerRoot || !scopedRoot) return null;
 
-    // A few modal revisions place the send control beside, rather than inside,
-    // [data-composer]. Accept only unscoped controls or controls sharing the
-    // same composer boundary, so another dialog action cannot be selected.
-    return Array.from(composerRoot.querySelectorAll('button, [role="button"]')).find((button) => {
-      if (!button.getClientRects().length) return false;
-      const otherScope = button.closest('[data-composer]') || button.closest('form');
-      if (otherScope && otherScope !== scopedRoot) return false;
-      return button.matches(REPLY_SUBMIT_SELECTOR);
-    }) || null;
+    const sharesComposerBoundary = (button) => {
+      const buttonComposer = button.closest('[data-composer]');
+      const buttonForm = button.closest('form');
+      if (editorComposer && buttonComposer && buttonComposer !== editorComposer) return false;
+      if (!editorComposer && buttonComposer && !buttonComposer.contains(editor)) return false;
+      if (editorForm && buttonForm && buttonForm !== editorForm) return false;
+      if (!editorForm && buttonForm && !buttonForm.contains(editor)
+        && !(editorComposer && buttonForm.contains(editorComposer))) return false;
+      return true;
+    };
+
+    // Some X modal versions put the reply control beside [data-composer],
+    // inside the same form. Do not reject it just because its nearest stable
+    // ancestor is a form while the editor's nearest boundary is data-composer.
+    const fallback = Array.from(composerRoot.querySelectorAll('button, [role="button"]'))
+      .filter((button) => button.getClientRects().length > 0 && sharesComposerBoundary(button));
+    return fallback.find((button) => button.matches(REPLY_SUBMIT_SELECTOR))
+      || fallback.find(isSemanticSubmit)
+      || null;
+  }
+
+  function composerSubmitDisabled(button) {
+    return Boolean(!button || button.disabled || button.getAttribute('aria-disabled') === 'true');
+  }
+
+  async function waitForComposerSubmitButton(composerRoot, editor, timeoutMs = 2500) {
+    const end = Date.now() + timeoutMs;
+    let button = findComposerSubmitButton(composerRoot, editor);
+    while ((!button || composerSubmitDisabled(button)) && Date.now() < end) {
+      await new Promise((resolve) => setTimeout(resolve, 140));
+      button = findComposerSubmitButton(composerRoot, editor);
+    }
+    return button;
   }
 
   function findAiActionsHost(editor, composerRoot, submitButton) {
@@ -1675,8 +1703,6 @@
     if (settings.aiProvider === 'x-grok') {
       if (!window.__xeeGrok?.generate) throw new Error('Grok 模块未加载，请刷新 X 页面后重试。');
       const templatePrompt = getTemplateText(template || selectedTemplate(), count);
-      const renderedPrompt = window.__xeeGrok.renderPrompt(postText, templatePrompt);
-      bridgeSend('XEE_AI_TRACE', { stage: 'request', name: 'X 内置 Grok', text: renderedPrompt });
       const grokCandidates = await window.__xeeGrok.generate({
         tweetText: postText,
         promptTemplate: templatePrompt,
@@ -2234,7 +2260,7 @@
     return jitterDelay(randomBetween(min, max));
   }
 
-  async function recordAutomatedAction() {
+  async function recordAutomatedAction({ deferPause = false, flow = null } = {}) {
     if (settings.humanizeAutomation === false) {
       actionsSinceHumanPause = 0;
       nextHumanPauseAfter = 0;
@@ -2259,6 +2285,12 @@
     const minIdle = configuredTimeMs(settings.humanIdleMinMs, 300000);
     const maxIdle = configuredTimeMs(settings.humanIdleMaxMs, 600000);
     nextHumanIdleAt = Date.now() + randomDelayBetween(minIdle, maxIdle);
+    if (pauseMs > 0 && deferPause && flow) {
+      flow.postReturnPauseMs = Math.max(Number(flow.postReturnPauseMs) || 0, pauseMs);
+      saveFullReplyFlow(flow);
+      bridgeSend('XEE_LOG', { line: `随机真人节奏：完成 ${completedActions} 次操作后，将在返回主页后暂停 ${Math.round(pauseMs / 1000)} 秒。` });
+      return;
+    }
     if (pauseMs > 0) await wait(pauseMs);
     bridgeSend('XEE_LOG', { line: `随机真人节奏：完成 ${completedActions} 次操作后暂停 ${Math.round(pauseMs / 1000)} 秒。` });
   }
@@ -2656,7 +2688,7 @@
     return false;
   }
 
-  async function fullAutoLikeTarget(article) {
+  async function fullAutoLikeTarget(article, { deferPause = false, flow = null, skipStepWait = false } = {}) {
     const tweetId = getTweetId(article);
     if (!settings.autoLike || !tweetId || !article?.isConnected) return false;
     if (await isDone(tweetId, 'like') || isArticleLiked(article)) return false;
@@ -2665,11 +2697,11 @@
       bridgeSend('XEE_LOG', { line: `已到每日自动点赞上限 ${likeLimit}，全自动回复不再点赞帖子 ${tweetId}。` });
       return false;
     }
-    await waitFullAutoStep('点赞');
+    if (!skipStepWait) await waitFullAutoStep('点赞');
     if (!settings.autoReplyFull || !settings.autoLike || !article.isConnected || isArticleLiked(article)) return false;
     if (!await clickLikeIfAvailable(article)) return false;
     await bumpDaily('like', tweetId);
-    await recordAutomatedAction();
+    await recordAutomatedAction({ deferPause, flow });
     return true;
   }
 
@@ -2691,10 +2723,14 @@
     const id = String(flow?.tweetId || '');
     if (id) rememberFullReplyVisited(id);
     const y = Number(flow?.returnScrollY);
+    const postReturnPauseMs = Math.max(0, Number(flow?.postReturnPauseMs) || 0);
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     window.scrollTo(0, Number.isFinite(y) ? Math.max(0, y) : 0);
     await new Promise((resolve) => setTimeout(resolve, 250));
     clearFullReplyFlow();
+    if (settings.autoReplyFull && postReturnPauseMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, postReturnPauseMs));
+    }
     return true;
   }
 
@@ -2806,13 +2842,26 @@
       if (!settings.autoReplyFull || !article.isConnected || isOwnPost(article)
         || !replyEditorContains(editor, replyText)) return false;
       const composerRoot = findReplyComposerRoot(editor);
-      const submitButton = composerRoot && findComposerSubmitButton(composerRoot, editor);
-      if (!submitButton || submitButton.disabled || submitButton.getAttribute('aria-disabled') === 'true') {
-        throw new Error('未找到可用的发送按钮；生成内容仍保留在回复框中。');
+      const submitButton = composerRoot && await waitForComposerSubmitButton(composerRoot, editor);
+      const submitForm = editor.closest('form');
+      if (submitButton && !composerSubmitDisabled(submitButton)) {
+        flow.phase = 'submitting';
+        saveFullReplyFlow(flow);
+        submitButton.focus();
+        submitButton.click();
+      } else if (!submitButton && typeof submitForm?.requestSubmit === 'function') {
+        flow.phase = 'submitting';
+        saveFullReplyFlow(flow);
+        submitForm.requestSubmit();
+      } else if (!submitButton) {
+        flow.phase = 'submitting';
+        saveFullReplyFlow(flow);
+        editor.focus();
+        editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+        editor.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+      } else {
+        throw new Error('发送按钮仍不可用；生成内容仍保留在回复框中。');
       }
-      flow.phase = 'submitting';
-      saveFullReplyFlow(flow);
-      submitButton.click();
       const sent = await waitForAutoReplySent(article, tweetId, editor, replyText);
       if (!sent) {
         await requestBridge('XEE_MARK_DONE', { tweetId, kind: 'reply' }, 8000);
@@ -2827,9 +2876,13 @@
         await requestBridge('XEE_MARK_DONE', { tweetId, kind: 'reply' }, 8000);
       }
       bridgeSend('XEE_LOG', { line: `全自动回复已发送到帖子 ${tweetId}；提示上下文包含 ${comments.length} 条非广告评论。` });
-      await recordAutomatedAction();
-      if (settings.autoReplyFull && flow.likeOrder === 'after' && settings.autoLike) await fullAutoLikeTarget(article);
-      await waitFullAutoStep('返回主页');
+      await recordAutomatedAction({ deferPause: true, flow });
+      if (settings.autoReplyFull && flow.likeOrder === 'after' && settings.autoLike) {
+        await fullAutoLikeTarget(article, { deferPause: true, flow, skipStepWait: true });
+      }
+      const returnDelayMs = randomBetween(0, 1000);
+      await new Promise((resolve) => setTimeout(resolve, returnDelayMs));
+      bridgeSend('XEE_LOG', { line: `回复已发送，等待 ${returnDelayMs}ms 后返回主页。` });
       beginFullReplyReturn(flow);
       return true;
     } catch (error) {

@@ -170,7 +170,7 @@
         <div class="field-grid">
           <label class="field"><span>上升阈值（浏览/小时）</span><input id="trending-threshold" type="number" min="1" step="100"></label>
           <label class="field"><span>爆热阈值（浏览/小时）</span><input id="viral-threshold" type="number" min="1" step="100"></label>
-          <label class="field"><span>枯萎的草阈值（热度指数 ≤）</span><input id="wilted-threshold" type="number" min="0" max="100" step="1"><small>热度指数不高于此值时显示 🥀；默认 20。</small></label>
+          <label class="field"><span>低速阈值（浏览/小时）</span><input id="low-velocity-threshold" type="number" min="0" step="1"><small>浏览速度不高于此值时显示 🥀 图标；默认 20 次/小时。</small></label>
         </div>
         <label class="field"><span>徽章样式</span><select id="badge-style"><option value="pill-solid">彩色胶囊</option><option value="inline-classic">简洁文字</option><option value="pill-icon">紧凑胶囊</option></select></label>
         <label class="check-row"><input id="show-bookmarks" type="checkbox"><span>在热度提示中包含书签数</span></label>

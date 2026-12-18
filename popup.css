@@ -118,7 +118,7 @@ input::placeholder, textarea::placeholder { color: #b5afb9; }
 .diagnostics summary { cursor: pointer; font-weight: 700; }
 .diagnostics > div { margin-top: 8px; }
 .diagnostics strong { color: #5c5661; font-size: 9px; }
-.diagnostics pre { max-height: 82px; overflow: auto; margin: 4px 0 0; padding: 7px; border-radius: 7px; color: #69636e; background: #f3f1f4; font: 9px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diagnostics pre { max-height: 180px; overflow: auto; margin: 4px 0 0; padding: 7px; border-radius: 7px; color: #69636e; background: #f3f1f4; font: 9px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings-card { margin-top: 10px; padding: 8px 12px 1px; }
 .settings-card .field { margin-top: 8px; }
 .card-title { display: block; padding: 4px 0 0; }
