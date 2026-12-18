@@ -43,6 +43,7 @@ const DEFAULT_SETTINGS = {
   autoFollow: false,
   leaderboardEnabled: true,
   leaderboardCount: 10,
+  themeMode: 'system',
   useTemplateOnFailure: false,
 };
 

@@ -47,6 +47,7 @@
     autoFollow: false,
     leaderboardEnabled: true,
     leaderboardCount: 10,
+    themeMode: 'system',
   };
 
   let settings = { ...SETTINGS_DEFAULTS };
@@ -102,6 +103,7 @@
     if (!message || typeof message.type !== 'string') return;
     if (message.type === 'XEE_SETTINGS') {
       settings = { ...SETTINGS_DEFAULTS, ...(message.settings || {}) };
+      applyContentTheme(settings.themeMode || 'system');
       scheduleRender();
       scheduleLeaderboardRender();
       scheduleComposerAiInjection();
@@ -124,6 +126,24 @@
   });
 
   function requestSettings() { bridgeSend('XEE_REQUEST_SETTINGS'); }
+
+  function applyContentTheme(mode = settings.themeMode || 'system') {
+    const root = document.documentElement;
+    if (!root) {
+      document.addEventListener('DOMContentLoaded', () => applyContentTheme(mode), { once: true });
+      return;
+    }
+    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches || false;
+    const resolved = mode === 'dark' || (mode === 'system' && prefersDark) ? 'dark' : 'light';
+    root.setAttribute('data-xee-theme', resolved);
+  }
+
+  const systemThemeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+  systemThemeQuery?.addEventListener?.('change', () => {
+    if ((settings.themeMode || 'system') === 'system') applyContentTheme('system');
+  });
+  applyContentTheme();
+
   function refreshStatus() {
     requestBridge('XEE_GET_STATUS', {}, 10000).then((r) => {
       if (r?.status) dailyStatus = r.status;
@@ -1167,7 +1187,6 @@
     leaderboardEl.setAttribute('aria-label', '本页热榜');
     leaderboardEl.innerHTML = `
       <header class="xee-leaderboard-head">
-        <span class="xee-leaderboard-mark" aria-hidden="true">✦</span>
         <div class="xee-leaderboard-heading">
           <strong>本页热榜</strong>
           <span>按每小时浏览速度排序</span>
@@ -2008,7 +2027,7 @@
   }
 
   function ownHandleSet() {
-    const own = new Set(String(settings.ownHandles || '').split(/[\s,;]+/)
+    const own = new Set(String(settings.ownHandles || '').normalize('NFKC').split(/[\s,;]+/u)
       .map((value) => value.replace(/^@/, '').toLowerCase()).filter(Boolean));
     const current = currentUserHandle();
     if (current) own.add(current);
@@ -2149,11 +2168,16 @@
 
   const FOLLOW_FLOW_STORAGE_KEY = 'xee-auto-follow-flow-v2';
   const FOLLOW_SEARCH_TIMEOUT_MS = 25000;
-  const FOLLOW_SEARCH_SCROLLS = 6;
+  const FOLLOW_SEARCH_SCROLLS = 8;
+
+  function normalizeFollowText(value) {
+    return String(value || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+  }
 
   function configuredFollowTargets() {
-    return Array.from(new Set(String(settings.followTarget || '').split(/[,;\n]+/)
-      .map((value) => value.trim().replace(/\s+/g, ' ').toLocaleLowerCase())
+    // Normalize Chinese full-width punctuation first so ， and ； act like , and ;.
+    return Array.from(new Set(String(settings.followTarget || '').normalize('NFKC').split(/[,;\n]+/u)
+      .map((value) => normalizeFollowText(value))
       .filter(Boolean)));
   }
 
@@ -2185,10 +2209,14 @@
 
   function followButtonForUserCard(container) {
     const buttons = Array.from(container.querySelectorAll('button, [role="button"]'));
-    return buttons.find((button) => {
-      const marker = `${button.getAttribute('data-testid') || ''} ${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''} ${button.textContent || ''}`;
-      return /follow|关注|關注|フォロー|팔로우/i.test(marker);
-    }) || null;
+    const followControl = (button) => {
+      const testId = String(button.getAttribute('data-testid') || '').trim();
+      if (/(?:^|[-_:])follow$/i.test(testId)) return true;
+      const label = `${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''} ${button.textContent || ''}`
+        .replace(/\s+/g, ' ').trim();
+      return /^(?:follow|unfollow|following|requested|pending|关注|關注|已关注|已關注|关注中|關注中|正在关注|正在關注|待处理|待處理|フォロー|팔로우)/i.test(label);
+    };
+    return buttons.find(followControl) || null;
   }
 
   function userHandlesIn(container) {
@@ -2243,12 +2271,13 @@
   }
 
   function userSearchResultMatches(result, term) {
+    // Only the configured target list is split. Commas/semicolons inside a
+    // profile name or bio stay ordinary searchable characters.
+    const needle = normalizeFollowText(term);
+    if (!needle) return false;
     const summary = userSearchSummary(result);
-    const needle = String(term || '').normalize('NFKC').toLocaleLowerCase();
-    return Boolean(needle && (
-      summary.displayName.normalize('NFKC').toLocaleLowerCase().includes(needle)
-      || summary.bio.normalize('NFKC').toLocaleLowerCase().includes(needle)
-    ));
+    return [summary.displayName, summary.bio]
+      .some((field) => normalizeFollowText(field).includes(needle));
   }
 
   function createFollowFlow(targets) {
@@ -2373,13 +2402,11 @@
 
     const latestProcessed = processedAccountsForTerm(flow, term);
     const pendingMatches = matches.filter((result) => !latestProcessed.has(result.handle));
-    const pendingWithButtons = pendingMatches
-      .map((result) => ({ result, button: followButtonForUserCard(result.container) }))
-      .filter((item) => item.button);
-    const hasVisiblePendingButton = pendingWithButtons.some((item) => isVisible(item.button));
-    const shouldScroll = matches.length > 0
-      && (pendingMatches.length === 0 || (pendingWithButtons.length > 0 && !hasVisiblePendingButton));
-    if (shouldScroll && flow.scrollAttempts < FOLLOW_SEARCH_SCROLLS) {
+    const startedAt = Number(flow.searchStartedAt) || Date.now();
+    // Keep loading search results when no visible Follow control was handled.
+    // In particular, a matching name/bio may include punctuation and its card
+    // may be rendered below the fold or without a button in the initial pass.
+    if (flow.scrollAttempts < FOLLOW_SEARCH_SCROLLS && Date.now() - startedAt < FOLLOW_SEARCH_TIMEOUT_MS) {
       flow.scrollAttempts += 1;
       flow.nextAllowedAt = Date.now() + jitterDelay(1600);
       saveFollowFlow(flow);
@@ -2391,7 +2418,6 @@
       return;
     }
 
-    const startedAt = Number(flow.searchStartedAt) || Date.now();
     if (Date.now() - startedAt >= FOLLOW_SEARCH_TIMEOUT_MS) {
       completeFollowSearchTerm(flow, term, matches.length ? 'processed' : 'not-found');
     }
