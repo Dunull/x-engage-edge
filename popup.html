@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>X Engage Edge</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="app-shell">
+    <header class="app-header">
+      <div class="brand-mark" aria-hidden="true">✦</div>
+      <div class="brand-copy"><h1>X Engage <span>EDGE</span></h1><p>热度 · AI 回复 · 自动互动</p></div>
+      <div class="header-status" id="page-status"><i></i><span>读取中</span></div>
+    </header>
+
+    <nav class="tabs" aria-label="设置分类">
+      <button class="tab is-active" data-tab="overview">概览</button>
+      <button class="tab" data-tab="ai">AI 设置</button>
+      <button class="tab" data-tab="automation">自动化</button>
+    </nav>
+
+    <section class="tab-panel is-active" id="tab-overview">
+      <div class="hero-card">
+        <div><span class="eyebrow">今日活动</span><h2>保持可控，先生成再发布</h2><p>AI 默认只填入回复草稿；自动点赞与自动发送需手动开启。</p></div>
+        <button class="icon-button" id="refresh-status" title="刷新状态" aria-label="刷新状态">↻</button>
+      </div>
+      <div class="stat-grid">
+        <article class="stat-card"><span class="stat-icon violet">✦</span><div><small>已回复 / 草稿</small><strong id="reply-count">0</strong></div></article>
+        <article class="stat-card"><span class="stat-icon orange">♥</span><div><small>今日点赞</small><strong id="like-count">0</strong></div></article>
+      </div>
+      <div class="quick-controls">
+        <div class="control-row"><div><strong>自动点赞</strong><small>对时间线帖子点赞，不处理自己的帖子</small></div><label class="switch"><input id="quick-auto-like" type="checkbox"><span></span></label></div>
+        <div class="control-row"><div><strong>AI 回复草稿</strong><small>生成并填入回复框，不会自动发送</small></div><label class="switch"><input id="quick-auto-draft" type="checkbox"><span></span></label></div>
+        <div class="quick-warning" id="full-auto-warning" hidden>自动发送已开启。请在「自动化」设置中确认每日上限和延迟。</div>
+      </div>
+      <div class="button-row">
+        <button class="button button-primary" id="open-x">打开 X</button>
+        <button class="button button-secondary" id="run-current">处理当前帖子</button>
+      </div>
+      <div class="shortcut-card">
+        <span class="shortcut-label">键盘快捷键</span>
+        <div><span>点赞开关</span><kbd>Alt</kbd><b>+</b><kbd>Shift</kbd><b>+</b><kbd>L</kbd></div>
+        <div><span>回复草稿开关</span><kbd>Alt</kbd><b>+</b><kbd>Shift</kbd><b>+</b><kbd>R</kbd></div>
+        <div><span>处理当前帖子</span><kbd>Alt</kbd><b>+</b><kbd>Shift</kbd><b>+</b><kbd>P</kbd></div>
+      </div>
+      <p class="fine-print">热度为浏览量/发帖小时数；X 未提供浏览量时会显示「热度待获取」。</p>
+    </section>
+
+    <section class="tab-panel" id="tab-ai">
+      <div class="section-heading"><div><span class="eyebrow">MODEL & PROMPT</span><h2>AI 回复设置</h2></div><span class="pill-tag">API Key 本地保存</span></div>
+      <label class="field"><span>生成服务</span><select id="ai-provider">
+        <option value="x-grok">X 内置 Grok（登录态）</option>
+        <option value="gemini">Google Gemini</option>
+        <option value="openai">OpenAI 兼容接口</option>
+        <option value="ollama">本地 Ollama</option>
+        <option value="pollinations">Pollinations（免 Key）</option>
+        <option value="auto">自动回退（Ollama → API → Pollinations）</option>
+      </select><small>Grok 使用当前 X 登录会话；首次失败时可先打开 X 的 Grok 页面后重试。</small></label>
+      <div class="field-grid">
+        <label class="field"><span>模型</span><input id="ai-model" type="text" placeholder="gemini-2.5-flash"></label>
+        <label class="field"><span>候选数量</span><input id="ai-count" type="number" min="1" max="10" step="1"></label>
+      </div>
+      <label class="field provider-openai"><span>兼容 API Base URL</span><input id="ai-base-url" type="url" placeholder="https://api.openai.com/v1"><small>首次使用自定义域名时，Edge 会询问是否授权访问该 API 主机。</small></label>
+      <div class="field provider-ollama"><label class="field"><span>Ollama API URL</span><input id="ollama-url" type="url" placeholder="http://127.0.0.1:11434/api/generate"></label><label class="field"><span>Ollama 模型</span><input id="ollama-model" type="text" placeholder="qwen2.5:3b"></label></div>
+      <label class="field api-key-field"><span>API Key</span><div class="input-with-action"><input id="ai-key" type="password" autocomplete="off" placeholder="输入新 Key 以设置或替换"><button type="button" id="clear-key" class="text-button">清除</button></div><small id="key-state">未配置。Grok、Ollama 和 Pollinations 不需要此 Key。</small></label>
+      <label class="field"><span>系统提示词</span><textarea id="system-prompt" rows="3" spellcheck="false"></textarea></label>
+      <label class="field"><span>回复模板</span><select id="prompt-template"></select><textarea id="prompt-text" rows="5" spellcheck="false"></textarea><small>使用「[推文内容]」作为帖子正文占位符；Grok 模式下会请求多条候选。</small></label>
+      <label class="check-row"><input id="temporary-chat" type="checkbox"><span>Grok 使用临时对话</span><small>不写入 Grok 历史记录（如果当前账号支持）</small></label>
+      <div class="button-row ai-actions"><button class="button button-secondary" id="test-ai">测试连接</button><button class="button button-primary" id="save-ai">保存 AI 设置</button></div>
+      <div class="test-result" id="test-result" hidden></div>
+      <details class="diagnostics"><summary>最近一次请求 / 响应</summary><div><strong>请求</strong><pre id="last-request">尚无记录</pre></div><div><strong>响应</strong><pre id="last-response">尚无记录</pre></div></details>
+    </section>
+
+    <section class="tab-panel" id="tab-automation">
+      <div class="section-heading"><div><span class="eyebrow">ACTIONS & LIMITS</span><h2>自动化与热度</h2></div></div>
+      <div class="settings-card">
+        <div class="control-row"><div><strong>自动点赞</strong><small>可用 Alt + Shift + L 切换</small></div><label class="switch"><input id="auto-like" type="checkbox"><span></span></label></div>
+        <div class="control-row"><div><strong>自动生成回复草稿</strong><small>不点击发送；可用 Alt + Shift + R 切换</small></div><label class="switch"><input id="auto-draft" type="checkbox"><span></span></label></div>
+        <div class="control-row high-risk"><div><strong>自动发送回复</strong><small>开启后会自动发布第一条 AI 候选，请谨慎使用</small></div><label class="switch"><input id="auto-full" type="checkbox"><span></span></label></div>
+        <div class="control-row"><div><strong>仅处理中文帖子</strong><small>未检测到中文字符时跳过自动回复</small></div><label class="switch"><input id="chinese-only" type="checkbox"><span></span></label></div>
+      </div>
+      <div class="settings-card">
+        <span class="card-title">每日上限</span>
+        <div class="field-grid">
+          <label class="field"><span>回复 / 草稿上限</span><input id="daily-reply-limit" type="number" min="1" max="500"></label>
+          <label class="field"><span>点赞上限</span><input id="daily-like-limit" type="number" min="1" max="2000"></label>
+        </div>
+        <label class="field"><span>自己的 X 用户名（逗号分隔）</span><input id="own-handles" type="text" placeholder="例如：myhandle, secondhandle"></label>
+      </div>
+      <div class="settings-card">
+        <span class="card-title">随机延迟（秒）</span>
+        <div class="field-grid four-fields">
+          <label class="field"><span>打开回复框 最短</span><input id="enter-min" type="number" min="0" max="3600"></label>
+          <label class="field"><span>最长</span><input id="enter-max" type="number" min="0" max="3600"></label>
+          <label class="field"><span>发送前 最短</span><input id="reply-min" type="number" min="0" max="3600"></label>
+          <label class="field"><span>最长</span><input id="reply-max" type="number" min="0" max="3600"></label>
+        </div>
+      </div>
+      <div class="settings-card">
+        <div class="control-row"><div><strong>自动关注指定用户</strong><small>只会关注列表中完全匹配的用户名</small></div><label class="switch"><input id="auto-follow" type="checkbox"><span></span></label></div>
+        <label class="field"><span>关注用户名（逗号分隔）</span><input id="follow-target" type="text" placeholder="例如：example, another_user"></label>
+      </div>
+      <div class="settings-card">
+        <span class="card-title">热度徽章</span>
+        <div class="field-grid">
+          <label class="field"><span>上升阈值（浏览/小时）</span><input id="trending-threshold" type="number" min="1" step="100"></label>
+          <label class="field"><span>爆热阈值（浏览/小时）</span><input id="viral-threshold" type="number" min="1" step="100"></label>
+        </div>
+        <label class="field"><span>徽章样式</span><select id="badge-style"><option value="pill-solid">彩色胶囊</option><option value="inline-classic">简洁文字</option><option value="pill-icon">紧凑胶囊</option></select></label>
+        <label class="check-row"><input id="show-bookmarks" type="checkbox"><span>在热度提示中包含书签数</span></label>
+      </div>
+      <button class="button button-primary full-width" id="save-automation">保存自动化设置</button>
+      <p class="safety-note">自动化默认关闭。完整自动发送将按照设定的延迟和每日上限执行；建议先用草稿模式验证。</p>
+    </section>
+
+    <footer class="app-footer"><span>X Engage Edge <b>v1.0.0</b></span><button id="view-logs" class="text-button">查看运行日志</button></footer>
+    <section class="logs-panel" id="logs-panel" hidden><div class="logs-title"><strong>运行日志</strong><button id="close-logs" class="text-button">收起</button></div><pre id="logs-content">暂无日志</pre></section>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

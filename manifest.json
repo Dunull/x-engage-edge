@@ -1,0 +1,78 @@
+{
+  "manifest_version": 3,
+  "name": "X Engage Edge",
+  "short_name": "X Engage",
+  "version": "1.0.0",
+  "description": "X 热度徽章（浏览量流速）+ 回复按钮左侧 AI 生成 + 自动点赞/回复（参考 x-viral-monitor 与 X_AutoLikeReply）。支持 Microsoft Edge / Chrome。",
+  "default_locale": "zh_CN",
+  "permissions": ["storage"],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "host_permissions": [
+    "https://x.com/*",
+    "https://pro.x.com/*",
+    "https://grok.x.com/*",
+    "https://generativelanguage.googleapis.com/*",
+    "https://api.openai.com/*",
+    "https://api.deepseek.com/*",
+    "https://openrouter.ai/*",
+    "https://api.moonshot.ai/*",
+    "https://api.moonshot.cn/*",
+    "https://dashscope.aliyuncs.com/*",
+    "https://dashscope-intl.aliyuncs.com/*",
+    "https://dashscope-us.aliyuncs.com/*",
+    "https://cn-hongkong.dashscope.aliyuncs.com/*",
+    "https://api.siliconflow.cn/*",
+    "https://api.siliconflow.com/*",
+    "https://text.pollinations.ai/*",
+    "http://127.0.0.1:11434/*",
+    "http://localhost:11434/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "X Engage Edge 设置",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://x.com/*", "https://pro.x.com/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://x.com/*", "https://pro.x.com/*"],
+      "js": ["lib/net-hook.js", "lib/xct.js", "lib/grok.js", "content.js"],
+      "css": ["styles.css"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "commands": {
+    "toggle-auto-like": {
+      "suggested_key": { "default": "Alt+Shift+L" },
+      "description": "开关自动点赞"
+    },
+    "toggle-auto-reply": {
+      "suggested_key": { "default": "Alt+Shift+R" },
+      "description": "开关自动回复草稿"
+    },
+    "run-active-post": {
+      "suggested_key": { "default": "Alt+Shift+P" },
+      "description": "对当前帖子执行一次点赞+回复草稿"
+    }
+  }
+}

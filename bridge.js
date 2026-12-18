@@ -1,0 +1,105 @@
+// X Engage Edge — bridge (ISOLATED world)
+// Chrome APIs/密钥保留在扩展隔离世界；页面侧 MAIN world 只拿到不含密钥的配置。
+(() => {
+  function postToMain(data) {
+    try { window.postMessage({ ...data, __xee: true }, '*'); } catch (_) {}
+  }
+
+  function safeSettings(settings) {
+    const { aiApiKey = '', ...safe } = settings || {};
+    return { ...safe, aiApiKeyConfigured: Boolean(aiApiKey) };
+  }
+
+  async function loadSettings() {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'XEE_GET_SETTINGS' });
+      if (res?.ok) postToMain({ type: 'XEE_SETTINGS', settings: safeSettings(res.settings) });
+    } catch (e) {
+      console.warn('[XEE bridge] load settings failed', e);
+    }
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    const d = event.data;
+    if (!d || !String(d.type || '').startsWith('XEE_')) return;
+
+    if (d.type === 'XEE_REQUEST_SETTINGS') {
+      loadSettings();
+    } else if (d.type === 'XEE_AI_GENERATE') {
+      const requestId = d.requestId || `r${Date.now()}`;
+      chrome.runtime.sendMessage({ type: 'XEE_AI_GENERATE', payload: d.payload || {} })
+        .then((res) => postToMain({ type: 'XEE_AI_RESULT', requestId, ok: !!res?.ok, text: res?.text || '', error: res?.error || '' }))
+        .catch((e) => postToMain({ type: 'XEE_AI_RESULT', requestId, ok: false, text: '', error: e.message || String(e) }));
+    } else if (d.type === 'XEE_GET_STATUS') {
+      chrome.runtime.sendMessage({ type: 'XEE_GET_STATUS' })
+        .then((res) => postToMain({ type: 'XEE_STATUS_RESULT', requestId: d.requestId, ok: !!res?.ok, status: res?.status || null }))
+        .catch(() => {});
+    } else if (d.type === 'XEE_AI_TRACE') {
+      chrome.runtime.sendMessage({ type: 'XEE_AI_TRACE', stage: d.stage, name: d.name, text: d.text }).catch(() => {});
+    } else if (d.type === 'XEE_LOG') {
+      chrome.runtime.sendMessage({ type: 'XEE_LOG', line: d.line || '' }).catch(() => {});
+    } else if (d.type === 'XEE_BUMP_DAILY') {
+      chrome.runtime.sendMessage({ type: 'XEE_BUMP_DAILY', kind: d.kind, tweetId: d.tweetId })
+        .then((res) => postToMain({ type: 'XEE_DAILY_RESULT', requestId: d.requestId, ok: !!res?.ok, daily: res?.daily }))
+        .catch(() => {});
+    } else if (d.type === 'XEE_MARK_DONE') {
+      chrome.runtime.sendMessage({ type: 'XEE_MARK_DONE', tweetId: d.tweetId, kind: d.kind }).catch(() => {});
+    } else if (d.type === 'XEE_IS_DONE') {
+      chrome.runtime.sendMessage({ type: 'XEE_IS_DONE', tweetId: d.tweetId, kind: d.kind })
+        .then((res) => postToMain({ type: 'XEE_DONE_RESULT', requestId: d.requestId, ok: !!res?.ok, done: !!res?.done }))
+        .catch(() => {});
+    }
+  });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'sync' || (area === 'local' && changes.aiApiKey)) loadSettings();
+  });
+
+  async function handleShortcut(command) {
+    if (command === 'toggle-auto-like' || command === 'toggle-auto-reply') {
+      const current = await chrome.runtime.sendMessage({ type: 'XEE_GET_SETTINGS' });
+      if (!current?.ok) return;
+      const key = command === 'toggle-auto-like' ? 'autoLike' : 'autoReplyDraft';
+      const value = !Boolean(current.settings?.[key]);
+      const saved = await chrome.runtime.sendMessage({ type: 'XEE_SAVE_SETTINGS', patch: { [key]: value } });
+      if (saved?.ok) postToMain({ type: 'XEE_COMMAND_NOTICE', command, value });
+      return;
+    }
+    if (command === 'run-active-post') postToMain({ type: 'XEE_COMMAND', command });
+  }
+
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg?.type === 'XEE_COMMAND') {
+      handleShortcut(msg.command).catch((e) => console.warn('[XEE bridge] shortcut failed', e));
+      return false;
+    }
+    if (msg?.type === 'XEE_POPUP_TEST_GROK') {
+      const requestId = msg.requestId || `test-${Date.now()}`;
+      let finished = false;
+      const cleanup = () => {
+        window.removeEventListener('message', onResult);
+        clearTimeout(timer);
+      };
+      const onResult = (event) => {
+        if (event.source !== window || event.data?.type !== 'XEE_GROK_CHECK_RESULT' || event.data?.requestId !== requestId) return;
+        if (finished) return;
+        finished = true;
+        cleanup();
+        sendResponse(event.data.result || { ok: false, error: 'Grok 检查失败' });
+      };
+      const timer = setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        sendResponse({ ok: false, error: '等待 X 页面检查超时，请确认已登录并刷新 X。' });
+      }, 18000);
+      window.addEventListener('message', onResult);
+      postToMain({ type: 'XEE_GROK_CHECK_REQUEST', requestId });
+      return true;
+    }
+    return false;
+  });
+
+  loadSettings();
+})();
