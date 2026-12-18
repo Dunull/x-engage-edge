@@ -3024,17 +3024,19 @@
       || /\b(following|requested|pending|unfollow|follow request sent|request pending)\b|フォロー中|申請中|팔로우 중|요청됨|已关注|已關注|关注中|關注中|正在关注|正在關注|已发送关注请求|已送出關注要求|待处理|待處理/.test(label);
   }
 
+  function isFollowControl(button) {
+    if (!button) return false;
+    const testId = String(button.getAttribute('data-testid') || '').trim();
+    if (/(?:^|[-_:/.])(?:unfollow|following|follow|requested|pending)(?:[-_:/.]*button)?(?:[-_:/.]|$)/i.test(testId)) return true;
+    const label = `${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''} ${button.textContent || ''}`
+      .replace(/\s+/g, ' ').trim();
+    return /^(?:follow|unfollow|following|requested|pending|关注|關注|已关注|已關注|关注中|關注中|正在关注|正在關注|待处理|待處理|フォロー|팔로우)(?:\s|$|@)/i.test(label);
+  }
+
   function followButtonForUserCard(container) {
     if (!container?.querySelectorAll) return null;
-    const buttons = Array.from(container.querySelectorAll('button, [role="button"], a[role="button"]'));
-    const followControl = (button) => {
-      const testId = String(button.getAttribute('data-testid') || '').trim();
-      if (/(?:^|[-_:/.])(?:unfollow|following|follow|requested|pending)(?:[-_:/.]*button)?(?:[-_:/.]|$)/i.test(testId)) return true;
-      const label = `${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''} ${button.textContent || ''}`
-        .replace(/\s+/g, ' ').trim();
-      return /^(?:follow|unfollow|following|requested|pending|关注|關注|已关注|已關注|关注中|關注中|正在关注|正在關注|待处理|待處理|フォロー|팔로우)(?:\s|$|@)/i.test(label);
-    };
-    return buttons.find(followControl) || null;
+    return Array.from(container.querySelectorAll('button, [role="button"], a[role="button"]'))
+      .find(isFollowControl) || null;
   }
 
   function followButtonCanBeClicked(button) {
@@ -3042,8 +3044,29 @@
       && !followButtonIsAlreadyHandled(button));
   }
 
+  function userNameRegions(container) {
+    if (!container?.querySelectorAll) return [];
+    const selector = '[data-testid="User-Name"], [data-testid="UserName"]';
+    return [
+      ...(container.matches?.(selector) ? [container] : []),
+      ...Array.from(container.querySelectorAll(selector)),
+    ];
+  }
+
+  function profileLinksForUserCard(container) {
+    const regions = userNameRegions(container);
+    const candidates = regions.length
+      ? regions.flatMap((region) => [
+        ...(region.matches?.('a[href]') ? [region] : []),
+        ...Array.from(region.querySelectorAll('a[href]')),
+      ])
+      : Array.from(container?.querySelectorAll?.('a[href]') || [])
+        .filter((link) => !link.closest('[data-testid="UserDescription"]'));
+    return candidates.filter((link) => handleFromProfileHref(link.getAttribute('href') || ''));
+  }
+
   function userHandlesIn(container) {
-    return Array.from(new Set(Array.from(container.querySelectorAll('a[href]'))
+    return Array.from(new Set(profileLinksForUserCard(container)
       .map((link) => handleFromProfileHref(link.getAttribute('href') || ''))
       .filter(Boolean)));
   }
@@ -3051,7 +3074,7 @@
   function collectUserSearchCards() {
     const cards = new Map();
     const addCard = (handle, link, container) => {
-      if (!handle || !link || !container) return;
+      if (!handle || !link || !container || !userHandlesIn(container).includes(handle)) return;
       const candidate = { handle, link, container };
       const score = (item) => {
         const button = followButtonForUserCard(item.container);
@@ -3064,33 +3087,37 @@
       if (!previous || score(candidate) > score(previous)) cards.set(handle, candidate);
     };
 
+    // X's user cards provide a stable UserCell boundary. Resolve only the
+    // handle in the card's name region so links in a bio cannot steal its
+    // Follow button.
     const userCells = Array.from(document.querySelectorAll('[data-testid="UserCell"]'));
     for (const container of userCells) {
-      for (const handle of userHandlesIn(container)) {
-        const link = Array.from(container.querySelectorAll('a[href]'))
-          .find((candidate) => handleFromProfileHref(candidate.getAttribute('href') || '') === handle);
-        addCard(handle, link, container);
-      }
+      const links = profileLinksForUserCard(container);
+      const handles = Array.from(new Set(links.map((link) => handleFromProfileHref(link.getAttribute('href') || '')).filter(Boolean)));
+      if (handles.length === 1) addCard(handles[0], links.find((link) => handleFromProfileHref(link.getAttribute('href') || '') === handles[0]), container);
     }
 
-    for (const link of Array.from(document.querySelectorAll('a[href]'))) {
-      const handle = handleFromProfileHref(link.getAttribute('href') || '');
-      if (!handle) continue;
-      let container = null;
-      let node = link.parentElement;
-      for (let depth = 0; node && node !== document.body && depth < 9; depth += 1, node = node.parentElement) {
+    // Some X surfaces no longer mark user rows as UserCell. Start from each
+    // actual Follow control and walk upward only until its single-user row is
+    // found. This is also much cheaper than walking every link through the
+    // entire, potentially very large, followed-user list.
+    const controls = Array.from(document.querySelectorAll('button, [role="button"], a[role="button"]'));
+    for (const button of controls) {
+      if (!isFollowControl(button) || button.closest('[data-testid="UserCell"]')) continue;
+      let node = button.parentElement;
+      for (let depth = 0; node && node !== document.body && depth < 10; depth += 1, node = node.parentElement) {
         const handles = userHandlesIn(node);
-        if (handles.length !== 1 || handles[0] !== handle) continue;
-        if (followButtonForUserCard(node)) {
-          container = node;
-          break;
-        }
+        if (handles.length !== 1) continue;
+        const rowControls = Array.from(node.querySelectorAll('button, [role="button"], a[role="button"]')).filter(isFollowControl);
+        if (rowControls.length !== 1 || !rowControls.includes(button)) continue;
+        const link = profileLinksForUserCard(node)
+          .find((candidate) => handleFromProfileHref(candidate.getAttribute('href') || '') === handles[0]);
+        if (link) addCard(handles[0], link, node);
+        break;
       }
-      if (container) addCard(handle, link, container);
     }
     return Array.from(cards.values());
   }
-
   function collectVisibleFollowCards() {
     return collectUserSearchCards().filter((result) => isVisible(followButtonForUserCard(result.container)));
   }
@@ -3113,13 +3140,19 @@
   }
 
   async function clickFollowButton(result) {
-    if ((await syncFollowCooldownStatus()) > 0) return false;
-    let button = followButtonForUserCard(result?.container);
+    const handle = String(result?.handle || '');
+    if (!handle || (await syncFollowCooldownStatus()) > 0) return false;
+    // The account list may virtualize/recycle rows while a cooldown check is
+    // awaiting storage. Re-resolve by handle and verify the row still belongs
+    // to this user immediately before clicking.
+    const liveCard = currentFollowCardForHandle(handle, result?.container);
+    if (!liveCard || !userHandlesIn(liveCard.container).includes(handle)) return false;
+    let button = followButtonForUserCard(liveCard.container);
     if (!button || !isVisible(button)) return false;
     if (followButtonIsAlreadyHandled(button)) return true;
     if (!followButtonCanBeClicked(button)) return false;
 
-    const context = { expiresAt: Date.now() + 20000, handle: String(result?.handle || ''), status: 'pending', rateLimited: false };
+    const context = { expiresAt: Date.now() + 20000, handle, status: 'pending', rateLimited: false };
     activeFollowRateContext = context;
     button.click();
     const end = Date.now() + 2400;
@@ -3130,7 +3163,7 @@
         noteFollowRateLimit(uiMessage, context);
         return false;
       }
-      const currentCard = currentFollowCardForHandle(result.handle, result.container);
+      const currentCard = currentFollowCardForHandle(handle, liveCard.container);
       const updatedButton = followButtonForUserCard(currentCard?.container);
       if (followButtonIsAlreadyHandled(updatedButton)) {
         context.status = 'confirmed';
