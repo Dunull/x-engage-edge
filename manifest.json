@@ -3,7 +3,7 @@
   "name": "X Engage Edge",
   "short_name": "X Engage",
   "version": "1.0.0",
-  "description": "X 热度徽章与本页帖子流速榜 + 回复框 AI 生成 + 可选自动点赞、回复与关注。支持 Microsoft Edge / Chrome。",
+  "description": "X 热度徽章与本页帖子流速榜 + 回复框 AI 生成 + 可选回复时点赞、自动草稿与关注。支持 Microsoft Edge / Chrome。",
   "default_locale": "zh_CN",
   "permissions": ["storage"],
   "optional_host_permissions": [
@@ -64,7 +64,7 @@
   "commands": {
     "toggle-auto-like": {
       "suggested_key": { "default": "Alt+Shift+L" },
-      "description": "开关自动点赞"
+      "description": "开关回复时自动点赞"
     },
     "toggle-auto-reply": {
       "suggested_key": { "default": "Alt+Shift+R" },
@@ -72,7 +72,7 @@
     },
     "run-active-post": {
       "suggested_key": { "default": "Alt+Shift+P" },
-      "description": "对当前帖子执行一次点赞+回复草稿"
+      "description": "为当前帖子打开回复框并生成草稿"
     }
   }
 }
