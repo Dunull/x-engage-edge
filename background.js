@@ -4,6 +4,7 @@
 const DEFAULT_SETTINGS = {
   trending: 1000,
   viral: 10000,
+  wiltedThreshold: 20,
   badgeStyle: 'pill-solid',
   showBookmarkCount: true,
   aiProvider: 'x-grok',
@@ -70,7 +71,7 @@ async function saveSettings(patch) {
 }
 
 async function getStatus() {
-  const local = await chrome.storage.local.get(['daily', 'lastAiReq', 'lastAiResp', 'lastAiName', 'logs']);
+  const local = await chrome.storage.local.get(['daily', 'lastAiReq', 'lastAiResp', 'lastAiName', 'logs', 'followCooldownUntil']);
   const daily = local.daily || {};
   if (daily.date !== todayKey()) {
     daily.date = todayKey();
@@ -85,12 +86,22 @@ async function getStatus() {
     replyCount: daily.replyCount || 0,
     draftCount: daily.draftCount || 0,
     likeCount: daily.likeCount || 0,
+    followCooldownUntil: Math.max(0, Number(local.followCooldownUntil) || 0),
     doneCount: Object.keys(daily.done || {}).length,
     lastAiReq: local.lastAiReq || '',
     lastAiResp: local.lastAiResp || '',
     lastAiName: local.lastAiName || '',
     logs: local.logs || [],
   };
+}
+
+async function startFollowCooldown(reason = '') {
+  const now = Date.now();
+  const { followCooldownUntil: existing = 0 } = await chrome.storage.local.get(['followCooldownUntil']);
+  const until = Math.max(Number(existing) || 0, now + 120000);
+  await chrome.storage.local.set({ followCooldownUntil: until });
+  await appendLog(`检测到关注限流，暂停自动关注 2 分钟${reason ? `（${String(reason).slice(0, 120)}）` : ''}。`);
+  return until;
 }
 
 async function appendLog(line) {
@@ -326,6 +337,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true, settings: await saveSettings(message.patch) });
       } else if (message.type === 'XEE_GET_STATUS') {
         sendResponse({ ok: true, status: await getStatus() });
+      } else if (message.type === 'XEE_FOLLOW_RATE_LIMIT') {
+        const followCooldownUntil = await startFollowCooldown(String(message.reason || ''));
+        sendResponse({ ok: true, followCooldownUntil });
       } else if (message.type === 'XEE_AI_GENERATE') {
         await enforceAiRateLimit(sender);
         const current = await getSettings();

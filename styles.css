@@ -31,6 +31,8 @@
 .xee-heat-badge.xee-badge--green { color: #0f6b32; background: rgba(22, 163, 74, .25); }
 .xee-heat-badge.xee-badge--orange { color: #c2410c; background: rgba(234, 88, 12, .25); }
 .xee-heat-badge.xee-badge--red { color: #b91c1c; background: rgba(220, 38, 38, .25); }
+.xee-heat-badge.xee-badge--wilted { color: #66525c; background: rgba(129, 104, 116, .22); }
+.xee-heat-badge:not([data-style="inline-classic"]).xee-badge--wilted::after { content: attr(data-label) " · " attr(data-velocity) "/h"; }
 .xee-heat-badge.xee-no-data { color: var(--xee-heat-fg, #777b80); border: 1px solid var(--xee-heat-border, transparent); background: var(--xee-heat-bg, #f1f2f3); font-weight: 500; }
 
 .xee-heat-badge[data-style="inline-classic"] {
@@ -52,6 +54,8 @@
 .xee-heat-badge[data-style="inline-classic"].xee-badge--green { color: #0f6b32; }
 .xee-heat-badge[data-style="inline-classic"].xee-badge--orange { color: #ff9800; }
 .xee-heat-badge[data-style="inline-classic"].xee-badge--red { color: #f44336; }
+.xee-heat-badge[data-style="inline-classic"].xee-badge--wilted { color: #806b74; }
+.xee-heat-badge[data-style="inline-classic"].xee-badge--wilted::before { content: attr(data-prefix) " " attr(data-label) " · " attr(data-velocity) "/h"; }
 
 .xee-heat-badge[data-style="pill-icon"]::before {
   content: "";
@@ -78,6 +82,15 @@
 .xee-heat-badge[data-style="pill-icon"].xee-badge--red::before {
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z'/%3E%3C/svg%3E");
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z'/%3E%3C/svg%3E");
+}
+.xee-heat-badge[data-style="pill-icon"].xee-badge--wilted::before {
+  content: attr(data-prefix);
+  display: inline;
+  width: auto;
+  height: auto;
+  background: none;
+  -webkit-mask: none;
+  mask: none;
 }
 .xee-heat-badge.xee-no-data::before,
 .xee-heat-badge.xee-no-data::after { content: ""; }
@@ -460,6 +473,8 @@ button.xee-panel-close:hover { color: #29252e; background: #f2eee8; }
 .xee-toast[data-kind="success"] { background: #2f6645; }
 
 html[data-xee-theme="dark"] .xee-heat-badge.xee-no-data { --xee-heat-fg: #b0b4b8; --xee-heat-bg: #272a2d; --xee-heat-border: #3c4044; }
+html[data-xee-theme="dark"] .xee-heat-badge.xee-badge--wilted { color: #e4cbd4; background: rgba(129, 104, 116, .34); }
+html[data-xee-theme="dark"] .xee-heat-badge[data-style="inline-classic"].xee-badge--wilted { color: #e4cbd4; }
 html[data-xee-theme="dark"] button.xee-ai-composer-button { color: #e7e9ea; border-color: #3e4144; background: #272b30; }
 html[data-xee-theme="dark"] button.xee-ai-composer-button:hover:not(:disabled) { background: #353a40; }
 html[data-xee-theme="dark"] .xee-views-link .x-engagement-pill svg { color: #a0a6ad !important; }
