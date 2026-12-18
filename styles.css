@@ -36,28 +36,55 @@
 .xee-heat-badge[data-style="pill-icon"] .xee-heat-label { max-width: 82px; }
 .xee-heat-badge.xee-hide-bookmarks { }
 
-/* Inserted immediately before X's Reply action. */
-button.xee-ai-button {
+/* Keep the AI action visually native by reusing X's Reply button classes and pill markup. */
+button.xee-ai-button.x-engagement-button {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+}
+button.xee-ai-button.x-engagement-button .x-engagement-pill,
+a.xee-views-link.x-engagement-button .x-engagement-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+}
+button.xee-ai-button:not(.x-engagement-button) {
   display: inline-flex !important;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-width: 42px;
-  height: 34px;
-  margin: 0 5px 0 0;
-  padding: 0 8px;
+  gap: 6px;
+  min-width: 54px;
+  height: 36px;
+  margin: 0;
+  padding: 0 10px;
   border: 0;
   border-radius: 999px;
-  color: #747b82;
+  color: inherit;
   background: transparent;
-  font: 700 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   cursor: pointer;
-  transition: color .15s ease, background .15s ease, transform .15s ease;
 }
-button.xee-ai-button:hover { color: #7653d8; background: rgba(118, 83, 216, .11); }
-button.xee-ai-button:active { transform: scale(.96); }
-button.xee-ai-button:focus-visible { outline: 2px solid #8b72e8; outline-offset: 2px; }
-.xee-ai-sparkle { font-size: 15px; line-height: .8; color: #8d6ce8; }
+button.xee-ai-button:hover { color: #7653d8; }
+button.xee-ai-button:focus-visible,
+a.xee-views-link:focus-visible { outline: 2px solid #8b72e8; outline-offset: 2px; }
+a.xee-views-link { color: inherit; text-decoration: none; }
+a.xee-views-link.x-engagement-button { display: inline-flex; width: 100%; }
+a.xee-views-link:not(.x-engagement-button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 54px;
+  height: 36px;
+  color: #747b82;
+  font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+a.xee-views-link:hover { color: #1d9bf0; }
+.xee-views-link [data-xee-action-label] { font-variant-numeric: tabular-nums; }
 
 .xee-ai-panel {
   position: fixed !important;

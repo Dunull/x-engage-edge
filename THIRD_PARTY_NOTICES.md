@@ -2,7 +2,7 @@
 
 ## X Viral Monitor
 
-`lib/xct.js` and the Grok request/response parsing portions of `lib/grok.js` are adapted from the MIT-licensed project [Icy-Cat/x-viral-monitor](https://github.com/Icy-Cat/x-viral-monitor). Copyright (c) 2026. The original license is reproduced below.
+`lib/xct.js`, the Grok request/response parsing portions of `lib/grok.js`, and the GraphQL/streamed-SSR metric harvesting patterns in `content.js` are adapted from the MIT-licensed project [Icy-Cat/x-viral-monitor](https://github.com/Icy-Cat/x-viral-monitor). Copyright (c) 2026. The original license is reproduced below.
 
 > MIT License
 >

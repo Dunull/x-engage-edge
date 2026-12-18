@@ -47,6 +47,10 @@
 
   let settings = { ...SETTINGS_DEFAULTS };
   const tweetDataStore = new Map();
+  const articleTweetIds = new WeakMap();
+  const articlesByTweetId = new Map();
+  const pendingArticles = new Set();
+  const pendingTweetIds = new Set();
   const pendingRequests = new Map();
   const doneCache = new Map();
   const autoAttempted = new Set();
@@ -54,6 +58,7 @@
   let dailyStatus = { replyCount: 0, draftCount: 0, likeCount: 0 };
   let aiPanel = null;
   let renderQueued = false;
+  let fullRenderRequested = false;
   let automationRunning = false;
   let automationTimer = null;
 
@@ -162,9 +167,10 @@
   }
 
   function storeTweetData(data) {
-    if (!data?.id) return;
-    const old = tweetDataStore.get(String(data.id)) || {};
-    tweetDataStore.set(String(data.id), {
+    if (!data?.id) return false;
+    const id = String(data.id);
+    const old = tweetDataStore.get(id) || {};
+    const next = {
       ...old,
       ...data,
       views: data.views === null || data.views === undefined ? old.views ?? null : data.views,
@@ -174,7 +180,13 @@
       retweets: data.retweets ?? old.retweets ?? 0,
       replies: data.replies ?? old.replies ?? 0,
       bookmarks: data.bookmarks ?? old.bookmarks ?? 0,
-    });
+    };
+    const changed = !tweetDataStore.has(id)
+      || ['views', 'createdAt', 'likes', 'retweets', 'replies', 'bookmarks', 'text', 'screenName']
+        .some((key) => next[key] !== old[key]);
+    if (!changed) return false;
+    tweetDataStore.set(id, next);
+    return true;
   }
 
   function extractTweetData(result) {
@@ -184,7 +196,17 @@
     const details = tweet.details || null;
     const counts = tweet.counts || null;
     const id = String(legacy.id_str || tweet.rest_id || tweet.id_str || '');
-    if (!id) return null;
+    const hasTweetShape = legacy.full_text !== undefined
+      || legacy.favorite_count !== undefined
+      || legacy.in_reply_to_status_id_str !== undefined
+      || tweet.views !== undefined
+      || tweet.view_count !== undefined
+      || tweet.note_tweet !== undefined
+      || tweet.article !== undefined
+      || counts?.favorite_count !== undefined
+      || details?.full_text !== undefined
+      || String(tweet.__typename || '').includes('Tweet');
+    if (!id || !hasTweetShape) return null;
 
     const rawViews = tweet.views?.count
       ?? tweet.view_count?.count
@@ -226,30 +248,199 @@
   function walkGraphql(value) {
     const stack = [value];
     const seen = new WeakSet();
+    const changedIds = new Set();
+    const maxVisited = 18000;
     let visited = 0;
-    while (stack.length && visited < 30000) {
+
+    while (stack.length && visited < maxVisited) {
       const node = stack.pop();
       if (!node || typeof node !== 'object' || seen.has(node)) continue;
       seen.add(node);
       visited += 1;
-      if (node.rest_id || node.legacy?.id_str || node.tweet?.rest_id) {
-        const data = extractTweetData(node);
-        if (data) storeTweetData(data);
-      }
-      if (Array.isArray(node)) {
-        for (let i = node.length - 1; i >= 0; i -= 1) if (node[i] && typeof node[i] === 'object') stack.push(node[i]);
-      } else {
-        for (const key of Object.keys(node)) {
-          const child = node[key];
+
+      const data = extractTweetData(node);
+      if (data) {
+        if (storeTweetData(data)) changedIds.add(data.id);
+        // A tweet's author, media and entity graph is large and cannot contain
+        // more timeline tweets. Only descend into quote/retweet result fields.
+        for (const key of ['quoted_status_result', 'quoted_tweet_results', 'retweeted_status_result', 'retweeted_tweet_results']) {
+          const child = node[key] ?? node.tweet?.[key];
           if (child && typeof child === 'object') stack.push(child);
         }
+        continue;
+      }
+
+      if (Array.isArray(node)) {
+        for (let i = node.length - 1; i >= 0; i -= 1) {
+          if (node[i] && typeof node[i] === 'object') stack.push(node[i]);
+        }
+        continue;
+      }
+
+      for (const key of Object.keys(node)) {
+        // User profile graphs, media payloads and entities are not needed to
+        // find TweetResult objects and can account for most of the response.
+        if (key === 'user_results' || key === 'media' || key === 'extended_entities' || key === 'entities') continue;
+        const child = node[key];
+        if (child && typeof child === 'object') stack.push(child);
       }
     }
-    scheduleRender();
+
+    if (changedIds.size) scheduleRenderForTweetIds(changedIds);
   }
 
+  // X's newer web client can hydrate its first-screen timeline from streamed
+  // inline Relay payloads rather than fetch(). Harvest those JSON.parse inputs
+  // too, so the first heat badge does not wait for a later timeline request.
+  const SSR_RESULT_OK_RE = /kind:"Result\.Ok",value:"((?:\\.|[^"\\])*)"/g;
+  const SSR_MAX_SCRIPT_BYTES = 8 * 1024 * 1024;
+  const SSR_MAX_JSON_PARSE_BYTES = 6 * 1024 * 1024;
+  const SSR_MAX_PAYLOADS_PER_SCRIPT = 20;
+  const SSR_MAX_CANDIDATES_PER_SCRIPT = 120;
+  const SSR_MAX_SCRIPTS = 120;
+  const ssrScriptStates = new WeakMap();
+  const ssrPayloadSignatures = new Set();
+  let ssrScriptsScanned = 0;
+  let ssrInternalParse = false;
+
+  function isRelevantTweetJsonText(text) {
+    return typeof text === 'string' && (
+      text.includes('"created_at_ms"')
+      || text.includes('"ViewCountInfo"')
+      || text.includes('"ext_views"')
+      || text.includes('"view_count"')
+      || (text.includes('"views"') && text.includes('"rest_id"'))
+      || (text.includes('"tweet_results"') && text.includes('"views"'))
+    );
+  }
+
+  function rememberSsrPayload(text) {
+    // Hash the full payload: boundary-only signatures can collide for
+    // same-sized tweet results whose IDs or counts differ in the middle.
+    let hashA = 2166136261;
+    let hashB = 0x9e3779b9;
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      hashA = Math.imul(hashA ^ code, 16777619);
+      hashB = Math.imul(hashB ^ code, 0x5bd1e995);
+    }
+    const signature = `${text.length}:${hashA >>> 0}:${hashB >>> 0}`;
+    if (ssrPayloadSignatures.has(signature)) return false;
+    ssrPayloadSignatures.add(signature);
+    if (ssrPayloadSignatures.size > 160) {
+      let removeCount = ssrPayloadSignatures.size - 100;
+      for (const item of ssrPayloadSignatures) {
+        if (removeCount-- <= 0) break;
+        ssrPayloadSignatures.delete(item);
+      }
+    }
+    return true;
+  }
+
+  function parseInlineTweetPayload(encoded) {
+    const nativeParse = parseInlineTweetPayload.nativeParse;
+    if (!nativeParse || (!encoded.includes('views') && !encoded.includes('ViewCountInfo')
+      && !encoded.includes('created_at_ms') && !encoded.includes('view_count') && !encoded.includes('ext_views'))) return false;
+    let decoded;
+    let payload;
+    ssrInternalParse = true;
+    try {
+      decoded = nativeParse(`"${encoded}"`);
+      if (typeof decoded !== 'string' || decoded.length > SSR_MAX_JSON_PARSE_BYTES || !isRelevantTweetJsonText(decoded)) return false;
+      payload = nativeParse(decoded);
+    } catch (_) {
+      return false;
+    } finally {
+      ssrInternalParse = false;
+    }
+    if (!payload || typeof payload !== 'object') return false;
+    if (rememberSsrPayload(decoded)) walkGraphql(payload);
+    return true;
+  }
+
+  function scanInlineSsrScript(script) {
+    if (!script || String(script.nodeName || '').toUpperCase() !== 'SCRIPT' || script.hasAttribute('src')) return;
+    let state = ssrScriptStates.get(script);
+    if (!state) {
+      if (ssrScriptsScanned >= SSR_MAX_SCRIPTS) return;
+      ssrScriptsScanned += 1;
+      state = { length: 0, lastIndex: 0, payloads: 0, candidates: 0 };
+      ssrScriptStates.set(script, state);
+    }
+    const text = script.textContent || '';
+    if (text.length <= state.length || text.length > SSR_MAX_SCRIPT_BYTES || !text.includes('Result.Ok')) return;
+    state.length = text.length;
+    const matcher = new RegExp(SSR_RESULT_OK_RE.source, 'g');
+    matcher.lastIndex = state.lastIndex;
+    let match;
+    while (state.payloads < SSR_MAX_PAYLOADS_PER_SCRIPT
+      && state.candidates < SSR_MAX_CANDIDATES_PER_SCRIPT && (match = matcher.exec(text))) {
+      state.lastIndex = matcher.lastIndex;
+      state.candidates += 1;
+      if (parseInlineTweetPayload(match[1])) state.payloads += 1;
+    }
+  }
+
+  function initSsrTweetHarvester() {
+    const nativeParse = JSON.parse;
+    parseInlineTweetPayload.nativeParse = nativeParse;
+    try {
+      JSON.parse = function xeeObservedJsonParse(text, reviver) {
+        const parsed = nativeParse.call(this, text, reviver);
+        if (!ssrInternalParse && reviver === undefined && typeof text === 'string'
+          && text.length >= 256 && text.length <= SSR_MAX_JSON_PARSE_BYTES
+          && parsed && typeof parsed === 'object' && isRelevantTweetJsonText(text)
+          && rememberSsrPayload(text)) {
+          setTimeout(() => {
+            try { walkGraphql(parsed); } catch (_) {}
+          }, 0);
+        }
+        return parsed;
+      };
+    } catch (_) {}
+
+    if (typeof document === 'undefined') return;
+    const scanExistingScripts = () => {
+      try { document.querySelectorAll('script:not([src])').forEach(scanInlineSsrScript); } catch (_) {}
+    };
+    let observer = null;
+    let followupTimer = null;
+    try {
+      if (typeof MutationObserver === 'function') {
+        observer = new MutationObserver((records) => {
+          for (const record of records) {
+            if (record.target?.nodeName === 'SCRIPT') scanInlineSsrScript(record.target);
+            for (const node of record.addedNodes || []) {
+              if (node?.nodeName === 'SCRIPT') scanInlineSsrScript(node);
+              else node?.querySelectorAll?.('script:not([src])')?.forEach(scanInlineSsrScript);
+            }
+          }
+        });
+        observer.observe(document.documentElement || document, { childList: true, subtree: true });
+      }
+    } catch (_) {}
+    scanExistingScripts();
+
+    const finish = () => {
+      scanExistingScripts();
+      if (followupTimer) clearTimeout(followupTimer);
+      followupTimer = setTimeout(() => {
+        scanExistingScripts();
+        observer?.disconnect();
+      }, 1500);
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', finish, { once: true });
+    else finish();
+  }
+
+  initSsrTweetHarvester();
+
   if (window.__xeeNet?.onResponse) {
-    window.__xeeNet.onResponse(/\/i\/api\/(graphql|1\.1)\//i, ({ response }) => {
+    // Keep to GraphQL and legacy status endpoints; X operation names change often.
+    const TWEET_GRAPHQL_RESPONSE_RE = /\/(?:i\/api\/)?graphql(?:\/|\?|$)|\/(?:i\/api\/)?1\.1\/statuses\/(?:show|lookup)\.json(?:\?|$)/i;
+    // Like x-viral-monitor, read X's own response as it arrives and cache
+    // metrics by tweet ID instead of waiting for analytics-page navigation.
+    window.__xeeNet.onResponse(TWEET_GRAPHQL_RESPONSE_RE, ({ response }) => {
       try {
         const copy = response?.clone?.();
         if (copy) copy.json().then(walkGraphql).catch(() => {});
@@ -265,19 +456,42 @@
   function getTweetId(article) {
     const ownLinks = (selector) => ownNodes(article, selector);
     const extract = (node) => node?.getAttribute('href')?.match(/\/status\/(\d+)(?:[/?#]|$)/)?.[1] || '';
-    const analytics = ownLinks('a[href*="/status/"][href*="/analytics"]')[0];
+    const analytics = ownLinks('a[href*="/status/"][href*="/analytics"]')
+      .find((link) => !link.hasAttribute('data-xee-views-link'));
     const analyticsId = extract(analytics);
     if (analyticsId) return analyticsId;
     const headerLink = ownLinks('[data-testid="User-Name"] a[href*="/status/"], time')
       .map((node) => node.matches('time') ? node.closest('a[href*="/status/"]') : node)[0];
     const headerId = extract(headerLink);
     if (headerId) return headerId;
-    const links = ownLinks('a[href*="/status/"]');
+    const links = ownLinks('a[href*="/status/"]')
+      .filter((link) => !link.hasAttribute('data-xee-views-link'));
     for (const link of links) {
       const id = extract(link);
       if (id && tweetDataStore.has(id)) return id;
     }
     return extract(links[0]);
+  }
+
+  function unindexArticle(article) {
+    const oldId = articleTweetIds.get(article);
+    if (!oldId) return;
+    const set = articlesByTweetId.get(oldId);
+    set?.delete(article);
+    if (set && !set.size) articlesByTweetId.delete(oldId);
+    articleTweetIds.delete(article);
+  }
+
+  function indexArticle(article, id) {
+    const nextId = String(id || '');
+    const oldId = articleTweetIds.get(article);
+    if (oldId === nextId) return;
+    unindexArticle(article);
+    if (!nextId) return;
+    let set = articlesByTweetId.get(nextId);
+    if (!set) articlesByTweetId.set(nextId, set = new Set());
+    set.add(article);
+    articleTweetIds.set(article, nextId);
   }
 
   function parseGroupCount(label, words) {
@@ -291,6 +505,7 @@
     const own = (selector) => ownNodes(article, selector)[0] || null;
     const time = own('time[datetime]');
     const analytics = own(`a[href*="/status/${id}/analytics"]`);
+    const viewsAction = own('[data-engagement-action="views"], [data-engagement-action="analytics"], [data-testid="analytics"], [data-testid="viewCount"]');
     const group = own('[role="group"]');
     const groupLabel = group?.getAttribute('aria-label') || '';
     const createdAt = time?.getAttribute('datetime') || snowflakeToIso(id);
@@ -299,16 +514,22 @@
       const b = own(selector);
       return parseMetric(b?.getAttribute('aria-label') || b?.textContent) || 0;
     };
+    const groupViews = parseGroupCount(groupLabel, ['views?', '次觀看', '次查看', '次观看', '件の表示', '조회']);
+    const hasGroupViewLabel = /views?|次觀看|次查看|次观看|件の表示|조회/i.test(groupLabel);
     const viewCount = parseMetric(analytics?.getAttribute('aria-label') || analytics?.textContent)
-      || parseGroupCount(groupLabel, ['views?', '次觀看', '次查看', '次观看', '件の表示', '조회']);
+      ?? parseMetric(viewsAction?.getAttribute('aria-label') || viewsAction?.textContent)
+      ?? (hasGroupViewLabel ? groupViews : null);
+    const statusHref = ownNodes(article, `a[href*="/status/${id}"]`)
+      .find((link) => !link.hasAttribute('data-xee-views-link'))?.getAttribute('href') || '';
     const dom = {
       id: String(id),
-      screenName: own('a[href*="/status/"]')?.getAttribute('href')?.match(/\/([^/]+)\/status\//)?.[1] || '',
-      views: viewCount || null,
-      likes: readButtonCount('button[data-testid="like"], button[data-testid="unlike"]'),
-      retweets: readButtonCount('button[data-testid="retweet"], button[data-testid="unretweet"]'),
-      replies: readButtonCount('button[data-testid="reply"]'),
-      bookmarks: parseGroupCount(groupLabel, ['bookmarks?', '书签', '書籤', '收藏', 'ブックマーク', '북마크']),
+      screenName: statusHref.match(/\/([^/]+)\/status\//)?.[1] || '',
+      views: viewCount,
+      likes: readButtonCount('button[data-testid="like"], button[data-testid="unlike"], [data-engagement-action="like"] button'),
+      retweets: readButtonCount('button[data-testid="retweet"], button[data-testid="unretweet"], [data-engagement-action="retweet"] button'),
+      replies: readButtonCount('button[data-testid="reply"], [data-engagement-action="reply"] button'),
+      bookmarks: readButtonCount('button[data-testid="bookmark"], button[data-testid="removeBookmark"], [data-engagement-action="bookmark"] button')
+        || parseGroupCount(groupLabel, ['bookmarks?', '书签', '書籤', '收藏', 'ブックマーク', '북마크']),
       createdAt,
       text: textEl?.textContent?.trim() || '',
     };
@@ -404,33 +625,203 @@
     return badge;
   }
 
-  function findActionGroup(article) {
-    return ownNodes(article, '[role="group"]')[0] || null;
+  function actionButton(article, action, legacySelector = '') {
+    const actionRoot = ownNodes(article, `[data-engagement-action="${action}"]`)
+      .find((node) => !node.closest('[data-xee-ai-action], [data-xee-views-action]'));
+    if (actionRoot) {
+      if (actionRoot.matches('button, a')) return actionRoot;
+      const nested = actionRoot.querySelector('button, a');
+      if (nested) return nested;
+    }
+    return legacySelector ? ownNodes(article, legacySelector)[0] || null : null;
   }
 
+  function actionInsertionPoint(article, button, action) {
+    const actionRoot = ownNodes(article, `[data-engagement-action="${action}"]`)
+      .find((node) => !node.closest('[data-xee-ai-action], [data-xee-views-action]'));
+    if (actionRoot?.parentElement) return { parent: actionRoot.parentElement, slot: actionRoot, wrapped: true };
+
+    const group = button?.closest('[role="group"]');
+    if (group) {
+      let slot = button;
+      while (slot.parentElement && slot.parentElement !== group) slot = slot.parentElement;
+      return { parent: group, slot, wrapped: slot !== button };
+    }
+    if (button?.parentElement) return { parent: button.parentElement, slot: button, wrapped: false };
+    return null;
+  }
+
+  function makeEngagementControl(sourceButton, marker, label, iconPath, asLink = false) {
+    const control = asLink ? document.createElement('a') : (sourceButton?.cloneNode(false) || document.createElement('button'));
+    if (asLink && sourceButton) control.className = sourceButton.className;
+    if (!asLink && control.tagName !== 'BUTTON') return makeEngagementControl(null, marker, label, iconPath, asLink);
+
+    for (const attribute of ['id', 'data-testid', 'data-base-ui-tooltip-trigger', 'data-input-modality', 'aria-pressed', 'aria-describedby', 'aria-labelledby']) {
+      control.removeAttribute(attribute);
+    }
+    control.setAttribute('aria-label', marker === 'ai' ? 'AI 生成回复候选' : `${label} 次浏览`);
+    control.title = marker === 'ai' ? 'AI 生成回复候选' : `${label} 次浏览`;
+    if (asLink) {
+      control.dataset.xeeViewsLink = '1';
+      control.rel = 'nofollow';
+    } else {
+      control.type = 'button';
+      control.dataset.xeeAiButton = '1';
+      control.setAttribute('aria-expanded', 'false');
+      control.setAttribute('aria-haspopup', 'dialog');
+    }
+    control.classList.add(marker === 'ai' ? 'xee-ai-button' : 'xee-views-link');
+
+    const sourcePill = sourceButton?.querySelector('.x-engagement-pill') || sourceButton?.firstElementChild || null;
+    const pill = sourcePill?.cloneNode(false) || document.createElement('span');
+    pill.classList.add('x-engagement-pill');
+    if (!pill.className.includes('h-9')) pill.classList.add('h-9');
+    if (!pill.className.includes('px-2.5')) pill.classList.add('px-2.5');
+
+    const sourceIcon = sourceButton?.querySelector('[data-engagement-icon]') || sourceButton?.querySelector('svg')?.parentElement || null;
+    const iconWrapper = sourceIcon?.cloneNode(false) || document.createElement('span');
+    iconWrapper.replaceChildren();
+    iconWrapper.setAttribute('data-engagement-icon', 'true');
+    if (!iconWrapper.className) iconWrapper.className = 'relative inline-flex shrink-0 items-center justify-center';
+    const sourceSvg = sourceButton?.querySelector('svg');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    svg.setAttribute('fill', 'currentColor');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('width', sourceSvg?.getAttribute('width') || '1em');
+    svg.setAttribute('height', sourceSvg?.getAttribute('height') || '1em');
+    svg.setAttribute('class', sourceSvg?.getAttribute('class') || 'size-full');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('fill-rule', 'evenodd');
+    path.setAttribute('d', iconPath);
+    path.setAttribute('clip-rule', 'evenodd');
+    svg.appendChild(path);
+    iconWrapper.appendChild(svg);
+
+    const sourceLeaf = sourceButton
+      ? Array.from(sourceButton.querySelectorAll('span'))
+        .reverse()
+        .find((node) => !node.closest('[data-engagement-icon]') && node.children.length === 0 && node.textContent.trim())
+      : null;
+    let labelNode;
+    if (sourceLeaf) {
+      labelNode = sourceLeaf.cloneNode(false);
+      labelNode.textContent = label;
+    } else {
+      labelNode = document.createElement('span');
+      labelNode.className = 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap';
+      labelNode.textContent = label;
+    }
+    labelNode.dataset.xeeActionLabel = '1';
+
+    let labelShell;
+    if (sourceLeaf && sourcePill) {
+      labelShell = sourceLeaf;
+      while (labelShell.parentElement && labelShell.parentElement !== sourcePill) labelShell = labelShell.parentElement;
+      labelShell = labelShell.cloneNode(false);
+      labelShell.replaceChildren(labelNode);
+    } else {
+      labelShell = document.createElement('span');
+      labelShell.className = 'inline-flex overflow-hidden';
+      labelShell.appendChild(labelNode);
+    }
+    pill.replaceChildren(iconWrapper, labelShell);
+    control.replaceChildren(pill);
+    return control;
+  }
+
+  function actionWrapper(point, marker, control) {
+    if (!point?.wrapped) return control;
+    const wrapper = document.createElement('div');
+    wrapper.className = point.slot.className || 'min-w-0 flex-1';
+    wrapper.removeAttribute('id');
+    wrapper.removeAttribute('data-testid');
+    wrapper.removeAttribute('data-engagement-action');
+    wrapper.removeAttribute('aria-label');
+    if (marker === 'ai') wrapper.dataset.xeeAiAction = '1';
+    else wrapper.dataset.xeeViewsAction = '1';
+    wrapper.appendChild(control);
+    return wrapper;
+  }
+
+  const AI_SPARKLE_PATH = 'M12 2.25 14.2 9.8 21.75 12l-7.55 2.2L12 21.75l-2.2-7.55L2.25 12l7.55-2.2L12 2.25Zm7.1 11.7.95 2.98 2.95 1-2.95.95-.95 2.97-.97-2.97-2.96-.95 2.96-1 .97-2.98Z';
+  const VIEWS_CHART_PATH = 'M3 19.5h18v1.5H1.5V3H3v16.5Zm3.1-2.2H4.4V10h1.7v7.3Zm5.1 0H9.5V5h1.7v12.3Zm5.1 0h-1.7v-5.6h1.7v5.6Zm5.1 0h-1.7V7.6h1.7v9.7Z';
+
   function injectAiButton(article) {
-    const found = ownNodes(article, '[data-xee-ai-button]')[0];
-    if (found) return;
-    const reply = ownNodes(article, 'button[data-testid="reply"], [data-engagement-action="reply"] button')[0];
-    const group = reply?.closest('[role="group"]') || findActionGroup(article);
-    if (!reply || !group || !group.contains(reply)) return;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'xee-ai-button';
-    button.dataset.xeeAiButton = '1';
-    button.setAttribute('aria-label', 'AI 生成回复候选');
-    button.setAttribute('aria-expanded', 'false');
-    button.title = 'AI 生成回复候选';
-    button.innerHTML = '<span class="xee-ai-sparkle" aria-hidden="true">✦</span><span>AI</span>';
-    let replySlot = reply;
-    while (replySlot.parentElement && replySlot.parentElement !== group) replySlot = replySlot.parentElement;
-    group.insertBefore(button, replySlot);
+    const reply = actionButton(article, 'reply', 'button[data-testid="reply"]');
+    const point = actionInsertionPoint(article, reply, 'reply');
+    if (!reply || !point?.parent || !point.slot) return;
+
+    let wrapper = ownNodes(article, '[data-xee-ai-action]')[0];
+    let button = wrapper?.querySelector('[data-xee-ai-button]') || ownNodes(article, '[data-xee-ai-button]')[0];
+    if (!button) {
+      button = makeEngagementControl(reply, 'ai', 'AI', AI_SPARKLE_PATH);
+      if (wrapper) wrapper.appendChild(button);
+    }
+    if (point.wrapped) {
+      if (!wrapper || wrapper === button) wrapper = actionWrapper(point, 'ai', button);
+      if (wrapper) wrapper.className = point.slot.className || wrapper.className;
+    } else {
+      wrapper = button;
+    }
+    if (wrapper && (wrapper.parentElement !== point.parent || wrapper.nextElementSibling !== point.slot)) {
+      point.parent.insertBefore(wrapper, point.slot);
+    }
+  }
+
+  function analyticsHref(article, id) {
+    const existing = ownNodes(article, `a[href*="/status/${id}/analytics"]`)
+      .find((link) => !link.hasAttribute('data-xee-views-link'));
+    if (existing?.getAttribute('href')) return existing.getAttribute('href');
+    const status = ownNodes(article, `a[href*="/status/${id}"]`)[0];
+    const raw = status?.getAttribute('href') || '';
+    try {
+      const url = new URL(raw, location.origin);
+      const match = url.pathname.match(/^(.*\/status\/\d+)(?:\/[^/]*)?$/);
+      if (match) return `${url.origin}${match[1]}/analytics`;
+    } catch (_) {}
+    return `/i/web/status/${id}/analytics`;
+  }
+
+  function injectViewsAction(article, id, data) {
+    const like = actionButton(article, 'like', 'button[data-testid="like"], button[data-testid="unlike"]');
+    const point = actionInsertionPoint(article, like, 'like');
+    if (!like || !point?.parent || !point.slot) return;
+
+    const value = data?.views === null || data?.views === undefined ? '—' : formatCount(data.views);
+    let wrapper = ownNodes(article, '[data-xee-views-action]')[0];
+    let link = wrapper?.querySelector('[data-xee-views-link]') || ownNodes(article, '[data-xee-views-link]')[0];
+    if (!link) {
+      const reply = actionButton(article, 'reply', 'button[data-testid="reply"]');
+      link = makeEngagementControl(reply || like, 'views', value, VIEWS_CHART_PATH, true);
+      if (wrapper) wrapper.appendChild(link);
+      else wrapper = actionWrapper(point, 'views', link);
+    }
+    if (!wrapper) wrapper = link;
+    const label = link.querySelector('[data-xee-action-label]');
+    if (label && label.textContent !== value) label.textContent = value;
+    const ariaLabel = data?.views == null ? '浏览量暂无数据' : `${formatCount(data.views)} 次浏览`;
+    if (link.getAttribute('aria-label') !== ariaLabel) link.setAttribute('aria-label', ariaLabel);
+    const title = data?.views == null
+      ? 'X 当前响应没有提供浏览量'
+      : `${formatCount(data.views)} 次浏览；点击打开 X 帖子分析`;
+    if (link.title !== title) link.title = title;
+    const href = analyticsHref(article, id);
+    if (link.getAttribute('href') !== href) link.setAttribute('href', href);
+    if (wrapper.parentElement !== point.parent || wrapper.previousElementSibling !== point.slot) {
+      point.parent.insertBefore(wrapper, point.slot.nextElementSibling);
+    }
   }
 
   function renderArticle(article) {
     if (!(article instanceof HTMLElement) || !article.isConnected) return;
     const id = getTweetId(article);
-    if (!id) return;
+    if (!id) {
+      unindexArticle(article);
+      return;
+    }
+    indexArticle(article, id);
     const data = getTweetDataForArticle(article, id);
     const badge = buildBadge(data, article);
     const header = findHeaderRow(article);
@@ -448,6 +839,7 @@
       if (text?.parentElement && badge.parentElement !== text.parentElement) text.parentElement.insertBefore(badge, text);
     }
     injectAiButton(article);
+    injectViewsAction(article, id, data);
   }
 
   function topLevelArticles() {
@@ -457,14 +849,59 @@
   }
 
   function renderAll() {
-    renderQueued = false;
     for (const article of topLevelArticles()) renderArticle(article);
   }
 
-  function scheduleRender() {
+  function flushRenderQueue() {
+    renderQueued = false;
+    if (fullRenderRequested) {
+      fullRenderRequested = false;
+      pendingArticles.clear();
+      pendingTweetIds.clear();
+      renderAll();
+      return;
+    }
+
+    const articleBatch = Array.from(pendingArticles);
+    const idBatch = Array.from(pendingTweetIds);
+    pendingArticles.clear();
+    pendingTweetIds.clear();
+
+    for (const article of articleBatch) {
+      if (article.isConnected) renderArticle(article);
+      else unindexArticle(article);
+    }
+    for (const id of idBatch) {
+      const indexed = articlesByTweetId.get(id);
+      if (!indexed) continue;
+      for (const article of Array.from(indexed)) {
+        if (article.isConnected) renderArticle(article);
+        else unindexArticle(article);
+      }
+    }
+  }
+
+  function queueRenderFrame() {
     if (renderQueued) return;
     renderQueued = true;
-    requestAnimationFrame(renderAll);
+    requestAnimationFrame(flushRenderQueue);
+  }
+
+  function scheduleRender() {
+    fullRenderRequested = true;
+    queueRenderFrame();
+  }
+
+  function scheduleRenderForArticles(articles) {
+    for (const article of articles || []) {
+      if (article instanceof HTMLElement) pendingArticles.add(article);
+    }
+    queueRenderFrame();
+  }
+
+  function scheduleRenderForTweetIds(ids) {
+    for (const id of ids || []) pendingTweetIds.add(String(id));
+    queueRenderFrame();
   }
 
   // --- AI generation UI ---------------------------------------------------
@@ -1011,11 +1448,78 @@
   }
 
   // --- Observer / init ----------------------------------------------------
+  const ARTICLE_SELECTOR = 'article[data-testid="tweet"], article';
+  const OWN_EXTENSION_SELECTOR = '.xee-heat-badge, [data-xee-ai-action], [data-xee-ai-button], [data-xee-views-action], [data-xee-views-link], .xee-ai-panel, .xee-toast';
+
+  function isExtensionMutationNode(node) {
+    const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+    return Boolean(element?.closest?.(OWN_EXTENSION_SELECTOR));
+  }
+
+  function addTopLevelArticle(article, output) {
+    if (!(article instanceof HTMLElement)) return;
+    let top = article;
+    let parent = top.parentElement?.closest(ARTICLE_SELECTOR);
+    while (parent) {
+      top = parent;
+      parent = top.parentElement?.closest(ARTICLE_SELECTOR);
+    }
+    if (top.matches(ARTICLE_SELECTOR)
+      && (top.getAttribute('data-testid') === 'tweet' || top.querySelector('a[href*="/status/"]'))) {
+      output.add(top);
+    }
+  }
+
+  function collectArticlesFromNode(node, output) {
+    if (!(node instanceof HTMLElement) || isExtensionMutationNode(node)) return;
+    const closest = node.closest(ARTICLE_SELECTOR);
+    if (closest) addTopLevelArticle(closest, output);
+    if (node.matches(ARTICLE_SELECTOR)) addTopLevelArticle(node, output);
+    node.querySelectorAll(ARTICLE_SELECTOR).forEach((article) => addTopLevelArticle(article, output));
+  }
+
+  function unindexArticlesInNode(node) {
+    if (!(node instanceof HTMLElement) || isExtensionMutationNode(node)) return;
+    if (node.matches(ARTICLE_SELECTOR)) unindexArticle(node);
+    node.querySelectorAll(ARTICLE_SELECTOR).forEach(unindexArticle);
+  }
+
+  function handleDomMutations(records) {
+    const affected = new Set();
+    for (const record of records) {
+      if (isExtensionMutationNode(record.target)) continue;
+      if (record.type === 'childList' && record.addedNodes.length
+        && Array.from(record.addedNodes).every(isExtensionMutationNode)) continue;
+      if (record.target instanceof HTMLElement) {
+        const nearest = record.target.closest(ARTICLE_SELECTOR);
+        if (nearest) addTopLevelArticle(nearest, affected);
+      } else if (record.target.parentElement) {
+        const nearest = record.target.parentElement.closest(ARTICLE_SELECTOR);
+        if (nearest) addTopLevelArticle(nearest, affected);
+      }
+      if (record.type === 'childList') {
+        for (const node of record.removedNodes) unindexArticlesInNode(node);
+        for (const node of record.addedNodes) collectArticlesFromNode(node, affected);
+      }
+    }
+    if (affected.size) scheduleRenderForArticles(affected);
+  }
+
   function startObservers() {
     const root = document.documentElement || document;
-    const observer = new MutationObserver(() => scheduleRender());
-    observer.observe(root, { childList: true, subtree: true });
-    setInterval(scheduleRender, 2000); // fallback for virtualized / attribute-only updates
+    const observer = new MutationObserver(handleDomMutations);
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['aria-label', 'aria-pressed', 'data-testid', 'data-engagement-action', 'datetime', 'href'],
+      characterData: true,
+    });
+    scheduleRender();
+    // Heat velocity changes slowly; avoid rescanning the entire virtualized
+    // timeline every two seconds. Metrics and newly inserted tweets are handled
+    // immediately by the GraphQL hook and targeted MutationObserver work above.
+    setInterval(scheduleRender, 60000);
   }
 
   requestSettings();
