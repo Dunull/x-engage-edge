@@ -57,7 +57,9 @@ let previousProvider = 'x-grok';
 const $ = (id) => document.getElementById(id);
 
 function hasFollowTargets(value) {
-  return String(value || '').split(/[\\s,;]+/).some((part) => part.replace(/^@/, '').trim().length > 0);
+  return String(value || '').split(/[\s,;]+/)
+    .map((part) => part.replace(/^@/, '').trim().toLowerCase())
+    .some((handle) => /^[a-z0-9_]{1,15}$/.test(handle));
 }
 
 async function sendMessage(message) {
@@ -407,7 +409,7 @@ $('save-automation').addEventListener('click', async () => {
     if (patch.autoFollow && !hasFollowTargets(patch.followTarget)) {
       activateTab('automation');
       $('follow-target').focus();
-      throw new Error('请先填写至少一个关注用户名，再保存自动关注设置。');
+      throw new Error('请先填写至少一个有效的 X 用户名，再保存全自动关注设置。');
     }
     const next = await savePatch(patch);
     syncAutomationQuickInputs();
@@ -444,8 +446,8 @@ async function quickToggle(key, value) {
     $('follow-target-warning').hidden = false;
     activateTab('automation');
     $('follow-target').focus();
-    showQuickFeedback('请先在「自动化」设置中填写关注用户名，再开启自动关注。');
-    showAutomationFeedback('请先填写关注用户名并保存，再开启自动关注。');
+    showQuickFeedback('请先在「自动化」设置中填写有效的关注用户名，再开启全自动关注。');
+    showAutomationFeedback('请先填写有效的关注用户名并保存，再开启全自动关注。');
     return;
   }
   try {
