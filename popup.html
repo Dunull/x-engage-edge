@@ -35,9 +35,9 @@
         <div class="control-row"><div><strong>AI 回复草稿</strong><small>生成并填入回复框，不会自动发送</small></div><label class="switch"><input id="quick-auto-draft" type="checkbox" aria-label="AI 回复草稿"><span></span></label></div>
         <div class="control-row high-risk"><div><strong>全自动回复</strong><small>按配置生成并自动发布；开启前会再次确认</small></div><label class="switch"><input id="quick-auto-full" type="checkbox" aria-label="全自动回复"><span></span></label></div>
         <div class="quick-warning" id="full-auto-warning" hidden>自动发送已开启。请确认每日上限、回复延迟和内容风险。</div>
-        <div class="control-row"><div><strong>自动关注目标用户</strong><small>仅关注「自动化」中配置的用户名</small></div><label class="switch"><input id="quick-auto-follow" type="checkbox" aria-label="自动关注目标用户"><span></span></label></div>
-        <div class="quick-warning" id="follow-target-warning" hidden>请先到「自动化」设置添加至少一个关注用户名。</div>
-        <div class="control-row"><div><strong>本页热度榜</strong><small>按已加载帖子浏览速度排名，可拖动/收起</small></div><label class="switch"><input id="quick-leaderboard" type="checkbox" aria-label="本页热度榜"><span></span></label></div>
+        <div class="control-row"><div><strong>全自动关注</strong><small>搜索「自动化」中配置的用户名，并关注匹配用户</small></div><label class="switch"><input id="quick-auto-follow" type="checkbox" aria-label="全自动关注"><span></span></label></div>
+        <div class="quick-warning" id="follow-target-warning" hidden>请先到「自动化」设置添加至少一个有效的 X 用户名。</div>
+        <div class="control-row"><div><strong>本页热度榜</strong><small>按已加载帖子浏览速度排名，可拖动、收起并调整高度</small></div><label class="switch"><input id="quick-leaderboard" type="checkbox" aria-label="本页热度榜"><span></span></label></div>
         <div class="quick-subrow"><label for="leaderboard-count">显示前</label><select id="leaderboard-count"><option value="5">5</option><option value="10">10</option><option value="20">20</option></select><span>条</span></div>
         <div class="quick-feedback" id="quick-feedback" hidden></div>
       </div>
@@ -128,8 +128,8 @@
         </div>
       </div>
       <div class="settings-card">
-        <div class="control-row"><div><strong>自动关注指定用户</strong><small>只会关注列表中完全匹配的用户名</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注指定用户"><span></span></label></div>
-        <label class="field"><span>关注用户名（逗号分隔）</span><input id="follow-target" type="text" placeholder="例如：example, another_user"><small>开启自动关注前至少填写一个用户名；扩展会扫描当前时间线并在发现匹配作者时关注。</small></label>
+        <div class="control-row"><div><strong>全自动关注</strong><small>逐个搜索目标用户并点击关注；每次关注后等待冷却时间</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="全自动关注"><span></span></label></div>
+        <label class="field"><span>关注用户名（逗号分隔）</span><input id="follow-target" type="text" placeholder="例如：example, another_user"><small>开启前至少填写一个 X 用户名（可带 @）；会在 X 的用户搜索结果中查找并关注，冷却期间仍继续处理回复任务。</small></label>
       </div>
       <div class="test-result" id="automation-feedback" hidden></div>
       <button class="button button-primary full-width" id="save-automation">保存自动化设置</button>
