@@ -34,12 +34,21 @@
     chineseOnly: true,
     replyDelayMinMs: 25000,
     replyDelayMaxMs: 70000,
+    afterReplyLikeWaitMinMs: 2000,
+    afterReplyLikeWaitMaxMs: 5000,
+    afterLikeExitWaitMinMs: 3000,
+    afterLikeExitWaitMaxMs: 8000,
     enterPostWaitMinMs: 8000,
     enterPostWaitMaxMs: 13000,
-    followIntervalMinMs: 2000,
-    followIntervalMaxMs: 5000,
+    humanizeAutomation: true,
     humanActionEveryMin: 3,
     humanActionEveryMax: 6,
+    humanPauseMinMs: 8000,
+    humanPauseMaxMs: 18000,
+    humanIdleMinMs: 300000,
+    humanIdleMaxMs: 600000,
+    followIntervalMinMs: 2000,
+    followIntervalMaxMs: 5000,
     ownHandles: '',
     followTarget: '',
     autoFollow: false,
@@ -61,6 +70,9 @@
   let fullRenderRequested = false;
   let automationRunning = false;
   let automationTimer = null;
+  let actionsSinceHumanPause = 0;
+  let nextHumanPauseAfter = 0;
+  let nextHumanIdleAt = 0;
 
   function bridgeSend(type, payload = {}) {
     try { window.postMessage({ __xee: true, type, ...payload }, '*'); } catch (_) {}
@@ -590,36 +602,26 @@
     let badge = ownNodes(article, '.xee-heat-badge')[0];
     if (!badge) {
       badge = document.createElement('span');
-      badge.className = 'xee-heat-badge';
       badge.setAttribute('role', 'status');
-      const icon = document.createElement('span');
-      icon.className = 'xee-heat-icon';
-      const label = document.createElement('span');
-      label.className = 'xee-heat-label';
-      const score = document.createElement('span');
-      score.className = 'xee-heat-score';
-      badge.append(icon, label, score);
     }
+    badge.className = 'xee-heat-badge';
     badge.dataset.style = settings.badgeStyle || 'pill-solid';
-    const icon = badge.querySelector('.xee-heat-icon');
-    const label = badge.querySelector('.xee-heat-label');
-    const scoreEl = badge.querySelector('.xee-heat-score');
-    badge.classList.remove('xee-tier-normal', 'xee-tier-trending', 'xee-tier-viral', 'xee-no-data');
     if (settings.showBookmarkCount === false) badge.classList.add('xee-hide-bookmarks');
-    else badge.classList.remove('xee-hide-bookmarks');
+
     const heat = computeHeat(data);
     if (!heat) {
       badge.classList.add('xee-no-data');
-      icon.textContent = '◌';
-      label.textContent = '热度待获取';
-      scoreEl.textContent = '';
+      delete badge.dataset.prefix;
+      delete badge.dataset.velocity;
+      badge.textContent = '热度待获取';
       badge.title = 'X 尚未在此页面提供浏览量，获取到浏览量后会显示每小时浏览速度。';
     } else {
       const tier = tierFor(heat.velocity);
-      badge.classList.add(`xee-tier-${tier.tier}`);
-      icon.textContent = tier.icon;
-      label.textContent = `${formatCount(heat.velocity)}/小时`;
-      scoreEl.textContent = `${heat.score}分`;
+      const color = tier.tier === 'viral' ? 'red' : tier.tier === 'trending' ? 'orange' : 'green';
+      badge.classList.add(`xee-tier-${tier.tier}`, `xee-badge--${color}`);
+      badge.dataset.prefix = tier.icon;
+      badge.dataset.velocity = formatCount(heat.velocity);
+      badge.textContent = '';
       badge.title = `${tier.label} · ${formatCount(data.views)} 次浏览 · ${formatCount(heat.velocity)} 次浏览/小时 · 热度指数 ${heat.score}/100${settings.showBookmarkCount === false ? '' : ` · ${formatCount(data.bookmarks || 0)} 书签`}`;
     }
     return badge;
@@ -745,29 +747,186 @@
     return wrapper;
   }
 
-  const AI_SPARKLE_PATH = 'M12 2.25 14.2 9.8 21.75 12l-7.55 2.2L12 21.75l-2.2-7.55L2.25 12l7.55-2.2L12 2.25Zm7.1 11.7.95 2.98 2.95 1-2.95.95-.95 2.97-.97-2.97-2.96-.95 2.96-1 .97-2.98Z';
-  const VIEWS_CHART_PATH = 'M3 19.5h18v1.5H1.5V3H3v16.5Zm3.1-2.2H4.4V10h1.7v7.3Zm5.1 0H9.5V5h1.7v12.3Zm5.1 0h-1.7v-5.6h1.7v5.6Zm5.1 0h-1.7V7.6h1.7v9.7Z';
+  const VIEWS_CHART_PATH = 'M6 21H4V11h2zm4.66 0h-2V3h2zm4.67 0h-2v-7h2zM20 21h-2V8h2z';
+  const VIEWS_CHART_PATH_LEGACY = 'M8.75 21V3h2v18h-2zM18 21V8.5h2V21h-2zM4 21l.004-10h2L6 21H4zm9.248 0v-7h2v7h-2z';
+
+  function makeXWebViewsControl(label) {
+    const link = document.createElement('a');
+    link.className = 'group x-engagement-button transition-colors hover:text-brand text-secondary xee-views-link';
+    link.dataset.xeeViewsLink = '1';
+    link.dataset.xeeXwebViews = '1';
+    link.rel = 'nofollow';
+    link.setAttribute('aria-label', `${label} 次浏览`);
+
+    const pill = document.createElement('span');
+    pill.className = 'x-engagement-pill h-9 px-2.5 [&>:first-child]:size-[18.75px] before:bg-brand/10';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'currentColor');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('width', '1em');
+    svg.setAttribute('height', '1em');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', VIEWS_CHART_PATH);
+    svg.appendChild(path);
+
+    const textWrap = document.createElement('span');
+    textWrap.className = 'inline-flex overflow-hidden';
+    const textInner = document.createElement('span');
+    textInner.className = 'inline-flex tabular-nums text-subtext2 ps-1';
+    const textLeaf = document.createElement('span');
+    textLeaf.className = 'x-animated-count-visual';
+    textLeaf.dataset.xeeActionLabel = '1';
+    textLeaf.setAttribute('dir', 'ltr');
+    textLeaf.textContent = label;
+    textInner.appendChild(textLeaf);
+    textWrap.appendChild(textInner);
+    pill.append(svg, textWrap);
+    link.appendChild(pill);
+    return link;
+  }
+
+  const REPLY_EDITOR_SELECTOR = '[data-testid="tweetTextarea_0"][contenteditable="true"], div[role="textbox"][contenteditable="true"], textarea[placeholder], textarea[aria-label]';
+  const REPLY_SUBMIT_SELECTOR = 'button[data-testid="tweetButtonInline"], button[data-testid="tweetButton"], [data-composer] button[data-slot="xds-button"].bg-btn-primary, form button[data-slot="xds-button"].bg-btn-primary';
+  let lastReplyTargetArticle = null;
+  let lastReplyTargetId = '';
+  let lastReplyClickAt = 0;
+  let composerAiScheduled = false;
+
+  function noteReplyTarget(event) {
+    const replyButton = event.target.closest?.('button[data-testid="reply"], [data-engagement-action="reply"] button');
+    const article = replyButton?.closest?.('article[data-testid="tweet"], article');
+    if (!article) return;
+    const id = getTweetId(article);
+    if (!id) return;
+    lastReplyTargetArticle = article;
+    lastReplyTargetId = id;
+    lastReplyClickAt = Date.now();
+  }
+
+  document.addEventListener('click', noteReplyTarget, true);
+
+  function editorVisible(editor) {
+    return Boolean(editor?.getClientRects?.().length);
+  }
+
+  function replyComposerBelongsTo(article, editor) {
+    if (!article || !editor) return false;
+    const articleId = getTweetId(article);
+    const editorArticle = editor.closest('article[data-testid="tweet"], article');
+    if (editorArticle && (editorArticle === article || getTweetId(editorArticle) === articleId)) return true;
+
+    const dialog = editor.closest('[role="dialog"]');
+    if (dialog) {
+      const dialogArticles = Array.from(dialog.querySelectorAll('article[data-testid="tweet"], article'));
+      if (dialogArticles.some((candidate) => candidate === article || getTweetId(candidate) === articleId)) return true;
+      if (article.closest('[role="dialog"]') === dialog) return true;
+      if (lastReplyTargetId === articleId && lastReplyTargetArticle?.isConnected
+        && Date.now() - lastReplyClickAt < 30000) return true;
+      return false;
+    }
+
+    const statusId = location.pathname.match(/\/status\/(\d+)/)?.[1] || '';
+    if (statusId && statusId === articleId) return true;
+    return lastReplyTargetId === articleId && lastReplyTargetArticle?.isConnected
+      && Date.now() - lastReplyClickAt < 30000;
+  }
+
+  function findReplyComposerForArticle(article) {
+    return Array.from(document.querySelectorAll(REPLY_EDITOR_SELECTOR))
+      .find((editor) => editorVisible(editor) && replyComposerBelongsTo(article, editor)) || null;
+  }
+
+  function findReplyComposerRoot(editor) {
+    return editor.closest('[role="dialog"]')
+      || editor.closest('[data-composer]')
+      || editor.closest('form')
+      || editor.closest('article[data-testid="tweet"], article')
+      || editor.parentElement;
+  }
+
+  function makeAiComposerButton(article) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'xee-ai-composer-button';
+    button.dataset.xeeAiButton = '1';
+    button.setAttribute('aria-label', 'AI 生成回复候选');
+    button.setAttribute('aria-expanded', 'false');
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.title = '打开 AI 回复候选面板';
+    const spark = document.createElement('span');
+    spark.className = 'xee-ai-spark';
+    spark.setAttribute('aria-hidden', 'true');
+    spark.textContent = '✦';
+    const label = document.createElement('span');
+    label.className = 'xee-ai-button-label';
+    label.textContent = 'AI 回复';
+    button.append(spark, label);
+    button.__xeeArticle = article;
+    button.dataset.xeeTweetId = getTweetId(article);
+    return button;
+  }
+
+  function findAiActionsHost(editor, composerRoot, submitButton) {
+    const invalid = (host) => !host || host === editor || host.contains(editor) || editor.contains(host);
+    const candidates = [submitButton.parentElement];
+    let node = submitButton.parentElement;
+    for (let depth = 0; node && node !== composerRoot && depth < 8; depth += 1, node = node.parentElement) {
+      const hasSubmit = node.querySelector?.(REPLY_SUBMIT_SELECTOR);
+      const hasToolbar = node.querySelector?.('[data-testid="toolBar"], [role="group"]');
+      if (hasSubmit && hasToolbar) candidates.push(node);
+    }
+    const toolbar = composerRoot.querySelector?.('[data-testid="toolBar"]');
+    candidates.push(
+      toolbar?.parentElement,
+      toolbar?.closest?.('[role="group"]')?.parentElement,
+      editor.closest('form')?.querySelector?.('[role="group"]')?.parentElement,
+    );
+    return candidates.find((host) => !invalid(host) && host.contains(submitButton)) || null;
+  }
+
+  function childInHost(host, node) {
+    let child = node;
+    while (child?.parentElement && child.parentElement !== host) child = child.parentElement;
+    return child?.parentElement === host ? child : null;
+  }
 
   function injectAiButton(article) {
-    const reply = actionButton(article, 'reply', 'button[data-testid="reply"]');
-    const point = actionInsertionPoint(article, reply, 'reply');
-    if (!reply || !point?.parent || !point.slot) return;
+    const editor = findReplyComposerForArticle(article);
+    if (!editor) return;
+    const composerRoot = findReplyComposerRoot(editor);
+    if (!composerRoot) return;
+    const submitButton = Array.from(composerRoot.querySelectorAll(REPLY_SUBMIT_SELECTOR))
+      .find((button) => button.getClientRects().length > 0) || null;
+    if (!submitButton) return;
 
-    let wrapper = ownNodes(article, '[data-xee-ai-action]')[0];
-    let button = wrapper?.querySelector('[data-xee-ai-button]') || ownNodes(article, '[data-xee-ai-button]')[0];
-    if (!button) {
-      button = makeEngagementControl(reply, 'ai', 'AI', AI_SPARKLE_PATH);
-      if (wrapper) wrapper.appendChild(button);
+    const host = findAiActionsHost(editor, composerRoot, submitButton);
+    if (!host) return;
+    const sendSlot = childInHost(host, submitButton);
+    if (!sendSlot) return;
+    let button = composerRoot.querySelector('[data-xee-ai-button]');
+    if (!button) button = makeAiComposerButton(article);
+    button.__xeeArticle = article;
+    button.__xeeEditor = editor;
+    button.dataset.xeeTweetId = getTweetId(article);
+    button.classList.remove('xee-ai-composer-button--mobile-top');
+    host.classList.add('xee-ai-actions-host');
+    if (button.parentElement !== host || button.nextElementSibling !== sendSlot) {
+      host.insertBefore(button, sendSlot);
     }
-    if (point.wrapped) {
-      if (!wrapper || wrapper === button) wrapper = actionWrapper(point, 'ai', button);
-      if (wrapper) wrapper.className = point.slot.className || wrapper.className;
-    } else {
-      wrapper = button;
-    }
-    if (wrapper && (wrapper.parentElement !== point.parent || wrapper.nextElementSibling !== point.slot)) {
-      point.parent.insertBefore(wrapper, point.slot);
-    }
+  }
+
+  function scheduleComposerAiInjection() {
+    if (composerAiScheduled) return;
+    composerAiScheduled = true;
+    setTimeout(() => {
+      composerAiScheduled = false;
+      for (const editor of document.querySelectorAll(REPLY_EDITOR_SELECTOR)) {
+        if (!editorVisible(editor)) continue;
+        const article = topLevelArticles().find((candidate) => replyComposerBelongsTo(candidate, editor));
+        if (article) injectAiButton(article);
+      }
+    }, 120);
   }
 
   function analyticsHref(article, id) {
@@ -789,16 +948,26 @@
     const point = actionInsertionPoint(article, like, 'like');
     if (!like || !point?.parent || !point.slot) return;
 
+    const isXWeb = Boolean(ownNodes(article, '[data-engagement-action="like"]')[0]);
     const value = data?.views === null || data?.views === undefined ? '—' : formatCount(data.views);
     let wrapper = ownNodes(article, '[data-xee-views-action]')[0];
     let link = wrapper?.querySelector('[data-xee-views-link]') || ownNodes(article, '[data-xee-views-link]')[0];
+    if (isXWeb && link && !link.dataset.xeeXwebViews) {
+      const replacement = makeXWebViewsControl(value);
+      link.replaceWith(replacement);
+      link = replacement;
+    }
     if (!link) {
       const reply = actionButton(article, 'reply', 'button[data-testid="reply"]');
-      link = makeEngagementControl(reply || like, 'views', value, VIEWS_CHART_PATH, true);
+      link = isXWeb
+        ? makeXWebViewsControl(value)
+        : makeEngagementControl(reply || like, 'views', value, VIEWS_CHART_PATH_LEGACY, true);
       if (wrapper) wrapper.appendChild(link);
       else wrapper = actionWrapper(point, 'views', link);
     }
     if (!wrapper) wrapper = link;
+    if (isXWeb && wrapper !== link) wrapper.className = 'min-w-0 flex-1';
+
     const label = link.querySelector('[data-xee-action-label]');
     if (label && label.textContent !== value) label.textContent = value;
     const ariaLabel = data?.views == null ? '浏览量暂无数据' : `${formatCount(data.views)} 次浏览`;
@@ -1016,14 +1185,12 @@
   }
 
   function findComposer(root = document) {
-    const selector = '[data-testid="tweetTextarea_0"][contenteditable="true"], div[role="textbox"][contenteditable="true"], textarea[placeholder], textarea[aria-label]';
-    const candidates = Array.from(root.querySelectorAll(selector));
-    return candidates.find((node) => node.getClientRects().length > 0) || null;
+    const candidates = Array.from(root.querySelectorAll(REPLY_EDITOR_SELECTOR));
+    return candidates.find(editorVisible) || null;
   }
 
   function findSubmitButton(root = document) {
-    const selector = 'button[data-testid="tweetButtonInline"], button[data-testid="tweetButton"]';
-    const candidates = Array.from(root.querySelectorAll(selector));
+    const candidates = Array.from(root.querySelectorAll(REPLY_SUBMIT_SELECTOR));
     return candidates.find((button) => button.getClientRects().length > 0 && !button.disabled) || null;
   }
 
@@ -1071,9 +1238,11 @@
     } catch (_) { return false; }
   }
 
-  async function fillReply(article, text) {
+  async function fillReply(article, text, preferredEditor = null) {
     const targetId = getTweetId(article);
-    let editor = findComposer(article);
+    let editor = preferredEditor?.isConnected
+      ? preferredEditor
+      : findComposer(article) || findReplyComposerForArticle(article);
     if (!editor) {
       const existing = findComposer(document);
       if (existing) {
@@ -1097,7 +1266,7 @@
     return editor;
   }
 
-  function renderCandidates(panel, article, candidates) {
+  function renderCandidates(panel, article, candidates, preferredEditor = null) {
     const list = panel.querySelector('.xee-ai-results');
     list.replaceChildren();
     candidates.forEach((candidate, index) => {
@@ -1115,7 +1284,7 @@
       insert.addEventListener('click', async () => {
         insert.disabled = true;
         try {
-          await fillReply(article, candidate);
+          await fillReply(article, candidate, preferredEditor);
           showToast(`候选 ${index + 1} 已填入回复框，请检查后发送。`, 'success');
           closeAiPanel();
         } catch (e) {
@@ -1189,6 +1358,13 @@
       ? settings.aiPromptTemplates : SETTINGS_DEFAULTS.aiPromptTemplates;
     const templateId = panel.querySelector('.xee-prompt-select')?.value || settings.aiSelectedPromptId;
     const template = templates.find((t) => (t.id || t.name || 'custom') === templateId) || templates[0];
+    const composerButton = anchor?.matches?.('[data-xee-ai-button]') ? anchor : null;
+    const composerLabel = composerButton?.querySelector('.xee-ai-button-label');
+    if (composerButton) {
+      composerButton.disabled = true;
+      composerButton.classList.add('xee-ai-composer-button--loading');
+      if (composerLabel) composerLabel.textContent = '生成中…';
+    }
     button.disabled = true;
     button.textContent = '生成中…';
     status.textContent = '正在生成回复候选…';
@@ -1198,7 +1374,7 @@
       const candidates = await generateCandidates(article, template);
       if (!panel.isConnected) return;
       if (!candidates?.length) throw new Error('没有生成可用的候选回复。');
-      renderCandidates(panel, article, candidates);
+      renderCandidates(panel, article, candidates, anchor.__xeeEditor || null);
       status.textContent = `已生成 ${candidates.length} 条。`;
       status.dataset.kind = 'success';
     } catch (e) {
@@ -1206,6 +1382,11 @@
       status.textContent = e?.message || '生成失败，请检查 AI 设置或登录状态。';
       status.dataset.kind = 'error';
     } finally {
+      if (composerButton?.isConnected) {
+        composerButton.disabled = false;
+        composerButton.classList.remove('xee-ai-composer-button--loading');
+        if (composerLabel) composerLabel.textContent = 'AI 回复';
+      }
       if (panel.isConnected) {
         button.disabled = false;
         button.textContent = '重新生成';
@@ -1220,7 +1401,10 @@
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation?.();
-    const article = button.closest('article[data-testid="tweet"], article');
+    const article = button.__xeeArticle?.isConnected
+      ? button.__xeeArticle
+      : button.closest('article[data-testid="tweet"], article')
+        || topLevelArticles().find((candidate) => getTweetId(candidate) === button.dataset.xeeTweetId);
     if (article) openAiPanel(article, button);
   }, true);
 
@@ -1233,9 +1417,64 @@
 
   // --- AHK-inspired opt-in automation ------------------------------------
   function randomBetween(min, max) {
-    const a = Math.max(0, Number(min) || 0);
-    const b = Math.max(a, Number(max) || a);
+    let a = Math.max(0, Number(min) || 0);
+    let b = Math.max(0, Number(max) || 0);
+    if (a > b) [a, b] = [b, a];
     return Math.floor(a + Math.random() * (b - a + 1));
+  }
+
+  async function recordAutomatedAction() {
+    if (settings.humanizeAutomation === false) {
+      actionsSinceHumanPause = 0;
+      nextHumanPauseAfter = 0;
+      nextHumanIdleAt = 0;
+      return;
+    }
+    let minActions = Math.max(1, Number(settings.humanActionEveryMin) || 3);
+    let maxActions = Math.max(1, Number(settings.humanActionEveryMax) || 6);
+    if (minActions > maxActions) [minActions, maxActions] = [maxActions, minActions];
+    if (!nextHumanPauseAfter) nextHumanPauseAfter = randomBetween(minActions, maxActions);
+    actionsSinceHumanPause += 1;
+    if (actionsSinceHumanPause < nextHumanPauseAfter) return;
+
+    const completedActions = actionsSinceHumanPause;
+    actionsSinceHumanPause = 0;
+    nextHumanPauseAfter = randomBetween(minActions, maxActions);
+    const configuredMinPause = Number(settings.humanPauseMinMs);
+    const configuredMaxPause = Number(settings.humanPauseMaxMs);
+    const minPause = Number.isFinite(configuredMinPause) ? Math.max(0, configuredMinPause) : 8000;
+    const maxPause = Number.isFinite(configuredMaxPause) ? Math.max(0, configuredMaxPause) : 18000;
+    const pauseMs = randomBetween(minPause, maxPause);
+    const minIdle = Math.max(60000, Number(settings.humanIdleMinMs) || 300000);
+    const maxIdle = Math.max(60000, Number(settings.humanIdleMaxMs) || 600000);
+    nextHumanIdleAt = Date.now() + randomBetween(minIdle, maxIdle);
+    if (pauseMs > 0) await wait(pauseMs);
+    bridgeSend('XEE_LOG', { line: `随机真人节奏：完成 ${completedActions} 次操作后暂停 ${Math.round(pauseMs / 1000)} 秒。` });
+  }
+
+  async function maybeHumanIdleBreak() {
+    if (settings.humanizeAutomation === false) {
+      nextHumanIdleAt = 0;
+      return false;
+    }
+    const minIdle = Math.max(60000, Number(settings.humanIdleMinMs) || 300000);
+    const maxIdle = Math.max(60000, Number(settings.humanIdleMaxMs) || 600000);
+    if (!nextHumanIdleAt) nextHumanIdleAt = Date.now() + randomBetween(minIdle, maxIdle);
+    if (Date.now() < nextHumanIdleAt) return false;
+
+    nextHumanIdleAt = Date.now() + randomBetween(minIdle, maxIdle);
+    const configuredMinPause = Number(settings.humanPauseMinMs);
+    const configuredMaxPause = Number(settings.humanPauseMaxMs);
+    const minPause = Number.isFinite(configuredMinPause) ? Math.max(0, configuredMinPause) : 8000;
+    const maxPause = Number.isFinite(configuredMaxPause) ? Math.max(0, configuredMaxPause) : 18000;
+    const pauseMs = randomBetween(minPause, maxPause);
+    const distance = randomBetween(250, 700);
+    if (!location.pathname.match(/\/status\/\d+/)) {
+      window.scrollBy({ top: distance, behavior: 'smooth' });
+    }
+    if (pauseMs > 0) await wait(pauseMs);
+    bridgeSend('XEE_LOG', { line: `随机真人浏览：空闲间隔到达，滚动 ${distance}px 并暂停 ${Math.round(pauseMs / 1000)} 秒。` });
+    return true;
   }
 
   function isVisible(element) {
@@ -1307,7 +1546,7 @@
     return ownNodes(article, 'button[data-testid="reply"], [data-engagement-action="reply"] button')[0] || null;
   }
 
-  async function runAutomaticReply(article, tweetId, fullAuto = false) {
+  async function runAutomaticReply(article, tweetId, fullAuto = false, countForAutomation = false) {
     const postText = getPostText(article);
     if (!postText) return false;
     if (settings.chineseOnly && !isChinesePost(article)) return false;
@@ -1336,11 +1575,16 @@
     insertTextIntoReply(editor, candidates[0]);
     if (!fullAuto) {
       await bumpDaily('draft', tweetId);
+      if (countForAutomation) await recordAutomatedAction();
       bridgeSend('XEE_LOG', { line: `已为帖子 ${tweetId} 写入回复草稿（未自动发送）。` });
       return true;
     }
     await markDone(tweetId, 'draft');
     await wait(randomBetween(settings.replyDelayMinMs, settings.replyDelayMaxMs));
+    if (!settings.autoReplyFull) {
+      bridgeSend('XEE_LOG', { line: `自动发送已关闭：帖子 ${tweetId} 的回复保留为草稿。` });
+      return false;
+    }
     const dialog = editor.closest('[role="dialog"]') || document;
     const sendButton = findSubmitButton(dialog);
     if (!sendButton || sendButton.disabled) throw new Error('自动回复：未找到可用的发送按钮，草稿已保留。');
@@ -1350,6 +1594,21 @@
     // an attempted submission; never retry this post automatically (no dupes).
     await bumpDaily('reply', tweetId);
     bridgeSend('XEE_LOG', { line: `已提交自动回复 ${tweetId}。` });
+
+    if (settings.autoLike) {
+      const alreadyLiked = await isDone(tweetId, 'like');
+      if (!alreadyLiked && Number(dailyStatus.likeCount || 0) >= Number(settings.dailyLikeLimit || 100)) {
+        bridgeSend('XEE_LOG', { line: `已到每日点赞上限 ${settings.dailyLikeLimit}，跳过回复后的点赞。` });
+      } else if (!alreadyLiked) {
+        await wait(randomBetween(settings.afterReplyLikeWaitMinMs, settings.afterReplyLikeWaitMaxMs));
+        if (settings.autoLike && article.isConnected && await clickLikeIfAvailable(article)) {
+          await bumpDaily('like', tweetId);
+          bridgeSend('XEE_LOG', { line: `回复后已点赞帖子 ${tweetId}。` });
+          await wait(randomBetween(settings.afterLikeExitWaitMinMs, settings.afterLikeExitWaitMaxMs));
+        }
+      }
+    }
+    if (countForAutomation) await recordAutomatedAction();
     return true;
   }
 
@@ -1363,8 +1622,22 @@
     await wait(randomBetween(settings.followIntervalMinMs, settings.followIntervalMaxMs));
     button.click();
     await markDone(tweetId, 'follow');
+    await recordAutomatedAction();
     bridgeSend('XEE_LOG', { line: `已关注目标用户 @${authorHandle(article)}。` });
     return true;
+  }
+
+  let nextAutomationScrollAt = 0;
+
+  async function advanceAutomationFeed() {
+    if (location.pathname.match(/\/status\/\d+/)) return;
+    if (!settings.autoLike && !settings.autoReplyDraft && !settings.autoReplyFull) return;
+    const now = Date.now();
+    if (now < nextAutomationScrollAt) return;
+    const humanize = settings.humanizeAutomation !== false;
+    nextAutomationScrollAt = now + (humanize ? randomBetween(2500, 4500) : 3000);
+    window.scrollBy({ top: humanize ? randomBetween(500, 1100) : 850, behavior: 'smooth' });
+    if (humanize) await wait(randomBetween(600, 1400));
   }
 
   async function automationTick() {
@@ -1372,10 +1645,30 @@
     if (!settings.autoLike && !settings.autoReplyDraft && !settings.autoReplyFull && !settings.autoFollow) return;
     automationRunning = true;
     try {
+      if (await maybeHumanIdleBreak()) return;
       const articles = topLevelArticles().filter(isVisible);
       for (const article of articles) {
         const tweetId = getTweetId(article);
         if (!tweetId || isOwnPost(article)) continue;
+
+        const tryAutomaticReply = async () => {
+          if (!(settings.autoReplyDraft || settings.autoReplyFull)
+            || autoAttempted.has(`${tweetId}:reply`)
+            || autoAttempted.has(`${tweetId}:draft`)) return false;
+          const mode = settings.autoReplyFull ? 'reply' : 'draft';
+          autoAttempted.add(`${tweetId}:${mode}`);
+          if (await isDone(tweetId, mode)) return false;
+          try { return await runAutomaticReply(article, tweetId, settings.autoReplyFull, true); }
+          catch (e) {
+            bridgeSend('XEE_LOG', { line: e.message || String(e) });
+            return false;
+          }
+        };
+
+        // Full-auto mode follows the AHK sequence: send the reply first, then
+        // (when auto-like is enabled) like that same post after a random wait.
+        if (settings.autoReplyFull && await tryAutomaticReply()) return;
+
         if (settings.autoLike && !hasDoneCache(tweetId, 'like') && !autoAttempted.has(`${tweetId}:like`)) {
           autoAttempted.add(`${tweetId}:like`);
           if (Number(dailyStatus.likeCount || 0) >= Number(settings.dailyLikeLimit || 100)) {
@@ -1386,29 +1679,20 @@
               await wait(randomBetween(450, 1400));
               if (await clickLikeIfAvailable(article)) {
                 await bumpDaily('like', tweetId);
+                await recordAutomatedAction();
                 bridgeSend('XEE_LOG', { line: `已点赞帖子 ${tweetId}。` });
                 return;
               }
             }
           }
         }
-        if ((settings.autoReplyDraft || settings.autoReplyFull)
-          && !autoAttempted.has(`${tweetId}:reply`)
-          && !autoAttempted.has(`${tweetId}:draft`)) {
-          const mode = settings.autoReplyFull ? 'reply' : 'draft';
-          autoAttempted.add(`${tweetId}:${mode}`);
-          if (!(await isDone(tweetId, mode))) {
-            try {
-              if (await runAutomaticReply(article, tweetId, settings.autoReplyFull)) return;
-            } catch (e) {
-              bridgeSend('XEE_LOG', { line: e.message || String(e) });
-            }
-          }
-        }
+
+        if (!settings.autoReplyFull && await tryAutomaticReply()) return;
         if (settings.autoFollow && !(await isDone(tweetId, 'follow'))) {
           if (await maybeFollowTarget(article, tweetId)) return;
         }
       }
+      await advanceAutomationFeed();
     } finally {
       automationRunning = false;
     }
@@ -1503,6 +1787,7 @@
       }
     }
     if (affected.size) scheduleRenderForArticles(affected);
+    scheduleComposerAiInjection();
   }
 
   function startObservers() {
@@ -1516,6 +1801,7 @@
       characterData: true,
     });
     scheduleRender();
+    scheduleComposerAiInjection();
     // Heat velocity changes slowly; avoid rescanning the entire virtualized
     // timeline every two seconds. Metrics and newly inserted tweets are handled
     // immediately by the GraphQL hook and targeted MutationObserver work above.
