@@ -82,7 +82,8 @@
 .xee-heat-badge.xee-no-data::before,
 .xee-heat-badge.xee-no-data::after { content: ""; }
 
-/* The chart counter uses the same X web engagement slot/pill as x-viral-monitor. */
+/* The views counter mirrors X Viral Monitor's compact native action pill while
+   using the extension's violet accent for hover/focus feedback. */
 .xee-views-action { min-width: 0; }
 a.xee-views-link {
   color: inherit;
@@ -90,20 +91,209 @@ a.xee-views-link {
   display: inline-flex;
   align-items: center;
   cursor: pointer;
+  transition: color .14s ease;
 }
-a.xee-views-link.x-engagement-button { width: 100%; }
-a.xee-views-link:hover { color: rgb(29, 155, 240); text-decoration: none; }
-.xee-views-link .x-engagement-pill { display: inline-flex; align-items: center; justify-content: center; gap: 0; width: 100%; }
-.xee-views-link [data-xee-action-label] { font-variant-numeric: tabular-nums; }
+a.xee-views-link:hover { color: #684abf; text-decoration: none; }
+.xee-views-link .x-engagement-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  min-width: 48px;
+  height: 36px;
+  padding: 0 9px;
+  border-radius: 999px;
+  transition: background-color .14s ease;
+}
+.xee-views-link.x-engagement-button .x-engagement-pill { width: auto; }
+.xee-views-link .x-engagement-pill::before { background-color: rgba(104, 74, 191, .10); }
+.xee-views-link svg { width: 17px; height: 17px; flex: 0 0 auto; }
+.xee-views-link [data-xee-action-label] {
+  color: #6e6876;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  transition: color .14s ease;
+}
+.xee-views-link:hover [data-xee-action-label] { color: #684abf; }
 a.xee-views-link:not(.x-engagement-button) {
   justify-content: center;
   gap: 6px;
   min-width: 54px;
   height: 36px;
-  color: #747b82;
+  border-radius: 999px;
+  color: #74717a;
   font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
+a.xee-views-link:not(.x-engagement-button):hover { background: rgba(104, 74, 191, .09); }
 a.xee-views-link:focus-visible { outline: 2px solid #8b72e8; outline-offset: 2px; }
+
+/* Floating current-page leaderboard, styled to match the extension's warm cards
+   and violet accent while borrowing X Viral Monitor's draggable, ranked list. */
+.xee-leaderboard,
+.xee-leaderboard * { box-sizing: border-box; }
+.xee-leaderboard {
+  position: fixed !important;
+  z-index: 2147482999 !important;
+  top: 86px;
+  right: 14px;
+  left: auto;
+  display: none;
+  width: min(336px, calc(100vw - 20px));
+  max-height: min(72vh, 640px);
+  overflow: hidden;
+  border: 1px solid rgba(104, 74, 191, .18);
+  border-radius: 16px;
+  color: #292531;
+  background: #fffdf9;
+  box-shadow: 0 16px 50px rgba(19, 18, 25, .23), 0 2px 8px rgba(19, 18, 25, .08);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  text-align: left;
+  letter-spacing: normal;
+  pointer-events: auto;
+}
+.xee-leaderboard-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 58px;
+  padding: 10px 11px;
+  border-bottom: 1px solid #eee9e2;
+  background: linear-gradient(135deg, #f5f0ff 0%, #fffaf5 100%);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.xee-leaderboard--dragging { opacity: .96; box-shadow: 0 20px 55px rgba(19, 18, 25, .3); }
+.xee-leaderboard--dragging .xee-leaderboard-head { cursor: grabbing; }
+.xee-leaderboard-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 10px;
+  color: #fff;
+  background: linear-gradient(145deg, #9c7be7, #5f40b5);
+  font-size: 17px;
+  box-shadow: 0 4px 10px rgba(96, 64, 181, .2);
+}
+.xee-leaderboard-heading { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 1px; }
+.xee-leaderboard-heading strong { overflow: hidden; color: #30283d; font-size: 13px; font-weight: 800; text-overflow: ellipsis; white-space: nowrap; }
+.xee-leaderboard-heading > span { color: #827a89; font-size: 10px; }
+.xee-leaderboard-count {
+  flex: 0 0 auto;
+  padding: 4px 7px;
+  border: 1px solid #e7def7;
+  border-radius: 99px;
+  color: #7052b9;
+  background: rgba(255, 255, 255, .78);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+}
+.xee-leaderboard-back,
+.xee-leaderboard-collapse {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 1px solid #e5dfeb;
+  border-radius: 8px;
+  color: #746b81;
+  background: #fff;
+  font: 700 16px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  cursor: pointer;
+  transition: color .14s ease, border-color .14s ease, background .14s ease;
+}
+.xee-leaderboard-back:hover,
+.xee-leaderboard-collapse:hover { border-color: #cdbdea; color: #684abf; background: #f8f5ff; }
+.xee-leaderboard-back[hidden],
+.xee-leaderboard-empty[hidden] { display: none !important; }
+.xee-leaderboard-list {
+  max-height: min(56vh, 500px);
+  overflow: auto;
+  margin: 0;
+  padding: 7px 8px 5px;
+  list-style: none;
+  overscroll-behavior: contain;
+}
+.xee-leaderboard-list > li { margin: 0; padding: 0; list-style: none; }
+.xee-leaderboard-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 53px;
+  gap: 9px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 10px;
+  color: #292531;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background .12s ease, box-shadow .12s ease;
+}
+.xee-leaderboard-row:hover { background: #f5f1fb; }
+.xee-leaderboard-row--selected { background: #f0eafd; box-shadow: inset 0 0 0 1px rgba(104, 74, 191, .35); }
+.xee-leaderboard-rank {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  flex: 0 0 auto;
+  color: #958e9d;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+}
+.xee-leaderboard-list > li:nth-child(1) .xee-leaderboard-rank { color: #b57730; }
+.xee-leaderboard-list > li:nth-child(2) .xee-leaderboard-rank { color: #7d7c8a; }
+.xee-leaderboard-list > li:nth-child(3) .xee-leaderboard-rank { color: #a86d50; }
+.xee-leaderboard-tier-icon { width: 17px; flex: 0 0 auto; font-size: 13px; text-align: center; }
+.xee-leaderboard-copy { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 3px; }
+.xee-leaderboard-author { overflow: hidden; color: #45404c; font-size: 11px; font-weight: 750; text-overflow: ellipsis; white-space: nowrap; }
+.xee-leaderboard-preview { overflow: hidden; color: #817b87; font-size: 10.5px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.xee-leaderboard-metrics { display: flex; flex: 0 0 auto; flex-direction: column; align-items: flex-end; gap: 3px; }
+.xee-leaderboard-velocity { color: #3c8059; font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 800; white-space: nowrap; }
+.xee-leaderboard-row--trending .xee-leaderboard-velocity { color: #c66c37; }
+.xee-leaderboard-row--viral .xee-leaderboard-velocity { color: #bf4a46; }
+.xee-leaderboard-views { color: #96909a; font-size: 9px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.xee-leaderboard-empty { padding: 22px 18px; color: #817b87; font-size: 11px; line-height: 1.55; text-align: center; }
+.xee-leaderboard-footer { padding: 7px 12px 9px; border-top: 1px solid #f0ece6; color: #a19aa5; font-size: 9px; text-align: center; }
+.xee-leaderboard--collapsed { width: 52px; border-radius: 14px; }
+.xee-leaderboard--collapsed .xee-leaderboard-head { justify-content: center; min-height: 48px; padding: 8px; border-bottom: 0; cursor: default; }
+.xee-leaderboard--collapsed .xee-leaderboard-mark,
+.xee-leaderboard--collapsed .xee-leaderboard-heading,
+.xee-leaderboard--collapsed .xee-leaderboard-count,
+.xee-leaderboard--collapsed .xee-leaderboard-back,
+.xee-leaderboard--collapsed .xee-leaderboard-list,
+.xee-leaderboard--collapsed .xee-leaderboard-empty,
+.xee-leaderboard--collapsed .xee-leaderboard-footer { display: none !important; }
+.xee-leaderboard--collapsed .xee-leaderboard-collapse { width: 32px; height: 32px; font-size: 16px; }
+article[data-testid="tweet"].xee-leaderboard-highlight,
+article.xee-leaderboard-highlight { outline: 2px solid #7657c9 !important; outline-offset: -2px !important; border-radius: 12px; }
+@media (max-width: 640px) {
+  .xee-leaderboard { top: 64px; right: 8px; width: min(320px, calc(100vw - 16px)); max-height: 70vh; }
+  .xee-leaderboard.xee-leaderboard--collapsed { width: 52px; }
+  .xee-leaderboard-list { max-height: 52vh; }
+}
+@media (prefers-color-scheme: dark) {
+  .xee-leaderboard { border-color: #433a51; color: #f4efff; background: #1b1920; }
+  .xee-leaderboard-head { border-bottom-color: #38313f; background: linear-gradient(135deg, #292333, #211f23); }
+  .xee-leaderboard-heading strong, .xee-leaderboard-row { color: #f1ebfa; }
+  .xee-leaderboard-heading > span, .xee-leaderboard-preview { color: #aaa1b3; }
+  .xee-leaderboard-count, .xee-leaderboard-back, .xee-leaderboard-collapse { border-color: #433a51; color: #d0c1ee; background: #25212b; }
+  .xee-leaderboard-back:hover, .xee-leaderboard-collapse:hover, .xee-leaderboard-row:hover { background: #302a3b; }
+  .xee-leaderboard-row--selected { background: #352b47; box-shadow: inset 0 0 0 1px #8064bb; }
+  .xee-leaderboard-author { color: #e4dceb; }
+  .xee-leaderboard-views, .xee-leaderboard-empty { color: #aaa1b3; }
+  .xee-leaderboard-footer { border-top-color: #38313f; color: #8f8796; }
+}
 
 /* AI generation belongs inside the reply composer, before Send—not in the Like row. */
 .xee-ai-actions-host {

@@ -3,7 +3,7 @@
   "name": "X Engage Edge",
   "short_name": "X Engage",
   "version": "1.0.0",
-  "description": "X 热度徽章（浏览量流速）+ 回复框 AI 生成 + 自动点赞/回复（参考 x-viral-monitor 与 X_AutoLikeReply）。支持 Microsoft Edge / Chrome。",
+  "description": "X 热度徽章与本页帖子流速榜 + 回复框 AI 生成 + 可选自动点赞、回复与关注。支持 Microsoft Edge / Chrome。",
   "default_locale": "zh_CN",
   "permissions": ["storage"],
   "optional_host_permissions": [

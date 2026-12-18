@@ -48,6 +48,8 @@ const DEFAULT_SETTINGS = {
   ownHandles: '',
   followTarget: '',
   autoFollow: false,
+  leaderboardEnabled: false,
+  leaderboardCount: 10,
   useTemplateOnFailure: false,
 };
 

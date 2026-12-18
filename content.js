@@ -52,6 +52,8 @@
     ownHandles: '',
     followTarget: '',
     autoFollow: false,
+    leaderboardEnabled: false,
+    leaderboardCount: 10,
   };
 
   let settings = { ...SETTINGS_DEFAULTS };
@@ -70,6 +72,13 @@
   let fullRenderRequested = false;
   let automationRunning = false;
   let automationTimer = null;
+  let leaderboardEl = null;
+  let leaderboardRaf = 0;
+  let leaderboardCollapsed = false;
+  let leaderboardPreviousScrollY = null;
+  let leaderboardSelectedTweetId = '';
+  let leaderboardHighlightedArticle = null;
+  let leaderboardHighlightTimer = null;
   let actionsSinceHumanPause = 0;
   let nextHumanPauseAfter = 0;
   let nextHumanIdleAt = 0;
@@ -101,6 +110,7 @@
     if (message.type === 'XEE_SETTINGS') {
       settings = { ...SETTINGS_DEFAULTS, ...(message.settings || {}) };
       scheduleRender();
+      scheduleLeaderboardRender();
       startAutomationLoop();
     } else if (message.type === 'XEE_AI_RESULT'
       || message.type === 'XEE_STATUS_RESULT'
@@ -944,6 +954,12 @@
   }
 
   function injectViewsAction(article, id, data) {
+    const nativeAnalytics = ownNodes(article, `a[href*="/status/${id}/analytics"]`)
+      .find((link) => !link.hasAttribute('data-xee-views-link'));
+    if (nativeAnalytics) {
+      ownNodes(article, '[data-xee-views-action]').forEach((node) => node.remove());
+      return;
+    }
     const like = actionButton(article, 'like', 'button[data-testid="like"], button[data-testid="unlike"]');
     const point = actionInsertionPoint(article, like, 'like');
     if (!like || !point?.parent || !point.slot) return;
@@ -1009,6 +1025,7 @@
     }
     injectAiButton(article);
     injectViewsAction(article, id, data);
+    scheduleLeaderboardRender();
   }
 
   function topLevelArticles() {
@@ -1072,6 +1089,234 @@
     for (const id of ids || []) pendingTweetIds.add(String(id));
     queueRenderFrame();
   }
+
+  // --- Current-page velocity leaderboard ---------------------------------
+  function ensureLeaderboard() {
+    if (leaderboardEl?.isConnected) return leaderboardEl;
+    leaderboardEl = document.createElement('aside');
+    leaderboardEl.className = 'xee-leaderboard';
+    leaderboardEl.setAttribute('aria-label', '本页热榜');
+    leaderboardEl.innerHTML = `
+      <header class="xee-leaderboard-head">
+        <span class="xee-leaderboard-mark" aria-hidden="true">✦</span>
+        <div class="xee-leaderboard-heading">
+          <strong>本页热榜</strong>
+          <span>按每小时浏览速度排序</span>
+        </div>
+        <span class="xee-leaderboard-count" aria-live="polite"></span>
+        <button class="xee-leaderboard-back" type="button" aria-label="返回之前的滚动位置" title="返回之前的滚动位置" hidden>↶</button>
+        <button class="xee-leaderboard-collapse" type="button" aria-label="收起热榜" aria-expanded="true" title="收起热榜">−</button>
+      </header>
+      <ol class="xee-leaderboard-list"></ol>
+      <div class="xee-leaderboard-empty" role="status" hidden></div>
+      <footer class="xee-leaderboard-footer">仅统计 X 当前已加载的帖子</footer>
+    `;
+    document.body.appendChild(leaderboardEl);
+
+    const collapse = leaderboardEl.querySelector('.xee-leaderboard-collapse');
+    collapse.addEventListener('click', () => {
+      leaderboardCollapsed = !leaderboardCollapsed;
+      leaderboardEl.classList.toggle('xee-leaderboard--collapsed', leaderboardCollapsed);
+      collapse.textContent = leaderboardCollapsed ? '+' : '−';
+      collapse.setAttribute('aria-expanded', String(!leaderboardCollapsed));
+      collapse.setAttribute('aria-label', leaderboardCollapsed ? '展开热榜' : '收起热榜');
+      collapse.title = leaderboardCollapsed ? '展开热榜' : '收起热榜';
+    });
+    leaderboardEl.querySelector('.xee-leaderboard-back').addEventListener('click', () => {
+      if (leaderboardPreviousScrollY === null) return;
+      const previousY = leaderboardPreviousScrollY;
+      leaderboardPreviousScrollY = null;
+      leaderboardSelectedTweetId = '';
+      leaderboardEl.querySelector('.xee-leaderboard-back').hidden = true;
+      clearLeaderboardHighlight();
+      window.scrollTo({ top: previousY, behavior: 'smooth' });
+      scheduleLeaderboardRender();
+    });
+    installLeaderboardDrag(leaderboardEl);
+    if (leaderboardCollapsed) {
+      leaderboardEl.classList.add('xee-leaderboard--collapsed');
+      collapse.textContent = '+';
+      collapse.setAttribute('aria-expanded', 'false');
+      collapse.setAttribute('aria-label', '展开热榜');
+      collapse.title = '展开热榜';
+    }
+    return leaderboardEl;
+  }
+
+  function installLeaderboardDrag(panel) {
+    const handle = panel.querySelector('.xee-leaderboard-head');
+    let drag = null;
+    const onMove = (event) => {
+      if (!drag) return;
+      const width = panel.getBoundingClientRect().width;
+      const height = panel.getBoundingClientRect().height;
+      const left = Math.max(4, Math.min(window.innerWidth - width - 4, event.clientX - drag.offsetX));
+      const top = Math.max(4, Math.min(window.innerHeight - Math.min(height, 64) - 4, event.clientY - drag.offsetY));
+      panel.style.left = `${left}px`;
+      panel.style.top = `${top}px`;
+      panel.style.right = 'auto';
+    };
+    const endDrag = () => {
+      drag = null;
+      panel.classList.remove('xee-leaderboard--dragging');
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', endDrag);
+      document.removeEventListener('pointercancel', endDrag);
+    };
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || event.target?.closest?.('button')) return;
+      const rect = panel.getBoundingClientRect();
+      drag = { offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top };
+      panel.classList.add('xee-leaderboard--dragging');
+      document.addEventListener('pointermove', onMove);
+      document.addEventListener('pointerup', endDrag);
+      document.addEventListener('pointercancel', endDrag);
+      event.preventDefault();
+    });
+  }
+
+  function collectLeaderboardEntries() {
+    const entries = [];
+    const seen = new Set();
+    let articleCount = 0;
+    for (const article of topLevelArticles()) {
+      if (!article.isConnected || article.getClientRects().length === 0) continue;
+      const id = getTweetId(article);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      articleCount += 1;
+      const data = getTweetDataForArticle(article, id);
+      if (data?.views === null || data?.views === undefined) continue;
+      const heat = computeHeat(data);
+      if (!heat || !Number.isFinite(heat.velocity)) continue;
+      entries.push({
+        id,
+        article,
+        velocity: heat.velocity,
+        views: Number(data.views),
+        handle: String(data.screenName || authorHandle(article) || '').replace(/^@/, ''),
+        text: String(data.text || getPostText(article) || '').replace(/\s+/g, ' ').trim(),
+        createdAt: data.createdAt || '',
+      });
+    }
+    entries.sort((a, b) => b.velocity - a.velocity || b.views - a.views);
+    return { entries, articleCount };
+  }
+
+  function renderLeaderboard() {
+    if (!settings.leaderboardEnabled || !document.body) {
+      if (leaderboardEl) leaderboardEl.style.display = 'none';
+      if (leaderboardRaf) cancelAnimationFrame(leaderboardRaf);
+      leaderboardRaf = 0;
+      return;
+    }
+    const panel = ensureLeaderboard();
+    panel.style.display = 'block';
+    const { entries, articleCount } = collectLeaderboardEntries();
+    const limit = Math.max(1, Math.min(20, Number(settings.leaderboardCount) || 10));
+    const list = panel.querySelector('.xee-leaderboard-list');
+    const empty = panel.querySelector('.xee-leaderboard-empty');
+    const count = panel.querySelector('.xee-leaderboard-count');
+    const back = panel.querySelector('.xee-leaderboard-back');
+    const top = entries.slice(0, limit);
+    count.textContent = entries.length ? `${Math.min(limit, entries.length)} / ${entries.length}` : `${articleCount} 篇`;
+    list.replaceChildren();
+
+    if (!entries.length) {
+      empty.hidden = false;
+      empty.textContent = articleCount
+        ? 'X 暂未提供这些帖子的浏览量，获得数据后会自动排名。'
+        : '滚动时间线加载帖子，热榜会自动更新。';
+      return;
+    }
+    empty.hidden = true;
+
+    top.forEach((entry, index) => {
+      const item = document.createElement('li');
+      const row = document.createElement('button');
+      const tier = tierFor(entry.velocity);
+      row.type = 'button';
+      row.className = `xee-leaderboard-row xee-leaderboard-row--${tier.tier}`;
+      row.dataset.tweetId = entry.id;
+      if (entry.id === leaderboardSelectedTweetId) row.classList.add('xee-leaderboard-row--selected');
+      row.setAttribute('aria-label', `第 ${index + 1} 名，${entry.handle ? `@${entry.handle}` : '未知作者'}，${tier.label}，${formatCount(entry.velocity)} 次浏览每小时，点击定位帖子`);
+
+      const rank = document.createElement('span');
+      rank.className = 'xee-leaderboard-rank';
+      rank.textContent = String(index + 1).padStart(2, '0');
+      const tierIcon = document.createElement('span');
+      tierIcon.className = 'xee-leaderboard-tier-icon';
+      tierIcon.setAttribute('aria-hidden', 'true');
+      tierIcon.textContent = tier.icon;
+      const content = document.createElement('span');
+      content.className = 'xee-leaderboard-copy';
+      const author = document.createElement('span');
+      author.className = 'xee-leaderboard-author';
+      author.textContent = entry.handle ? `@${entry.handle}` : `帖子 ${entry.id.slice(-6)}`;
+      const preview = document.createElement('span');
+      preview.className = 'xee-leaderboard-preview';
+      preview.textContent = entry.text || '（无文字内容）';
+      preview.title = entry.text;
+      content.append(author, preview);
+      const metrics = document.createElement('span');
+      metrics.className = 'xee-leaderboard-metrics';
+      const velocity = document.createElement('strong');
+      velocity.className = 'xee-leaderboard-velocity';
+      velocity.textContent = `${formatCount(entry.velocity)}/h`;
+      const views = document.createElement('span');
+      views.className = 'xee-leaderboard-views';
+      views.textContent = `${formatCount(entry.views)} 浏览`;
+      metrics.append(velocity, views);
+      row.append(rank, tierIcon, content, metrics);
+      row.addEventListener('click', () => jumpToLeaderboardEntry(entry));
+      item.appendChild(row);
+      list.appendChild(item);
+    });
+    back.hidden = leaderboardPreviousScrollY === null;
+  }
+
+  function scheduleLeaderboardRender() {
+    if (!settings.leaderboardEnabled) {
+      if (leaderboardRaf) cancelAnimationFrame(leaderboardRaf);
+      leaderboardRaf = 0;
+      if (leaderboardEl) leaderboardEl.style.display = 'none';
+      return;
+    }
+    if (!document.body || leaderboardRaf) return;
+    leaderboardRaf = requestAnimationFrame(() => {
+      leaderboardRaf = 0;
+      renderLeaderboard();
+    });
+  }
+
+  function jumpToLeaderboardEntry(entry) {
+    const article = entry.article?.isConnected
+      ? entry.article
+      : articlesByTweetId.get(String(entry.id))?.values().next().value;
+    if (!article?.isConnected) {
+      showToast('无法定位该帖子；X 可能已从当前页面回收它。', 'info');
+      return;
+    }
+    if (leaderboardPreviousScrollY === null) leaderboardPreviousScrollY = window.scrollY;
+    leaderboardSelectedTweetId = String(entry.id);
+    leaderboardEl.querySelector('.xee-leaderboard-back').hidden = false;
+    clearLeaderboardHighlight();
+    article.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    leaderboardHighlightedArticle = article;
+    article.classList.add('xee-leaderboard-highlight');
+    leaderboardHighlightTimer = setTimeout(clearLeaderboardHighlight, 6500);
+    scheduleLeaderboardRender();
+  }
+
+  function clearLeaderboardHighlight() {
+    if (leaderboardHighlightTimer) clearTimeout(leaderboardHighlightTimer);
+    leaderboardHighlightTimer = null;
+    leaderboardHighlightedArticle?.classList.remove('xee-leaderboard-highlight');
+    leaderboardHighlightedArticle = null;
+  }
+
+  window.addEventListener('scroll', scheduleLeaderboardRender, { passive: true });
+  window.addEventListener('resize', scheduleLeaderboardRender);
 
   // --- AI generation UI ---------------------------------------------------
   function selectedTemplate() {
@@ -1620,7 +1865,10 @@
     const button = ownNodes(article, 'button[data-testid="follow"]')[0];
     if (!button || !isVisible(button)) return false;
     await wait(randomBetween(settings.followIntervalMinMs, settings.followIntervalMaxMs));
-    button.click();
+    if (!settings.autoFollow || !article.isConnected || !targetHandles.includes(authorHandle(article))) return false;
+    const currentButton = ownNodes(article, 'button[data-testid="follow"]')[0];
+    if (!currentButton || !isVisible(currentButton)) return false;
+    currentButton.click();
     await markDone(tweetId, 'follow');
     await recordAutomatedAction();
     bridgeSend('XEE_LOG', { line: `已关注目标用户 @${authorHandle(article)}。` });
@@ -1631,7 +1879,7 @@
 
   async function advanceAutomationFeed() {
     if (location.pathname.match(/\/status\/\d+/)) return;
-    if (!settings.autoLike && !settings.autoReplyDraft && !settings.autoReplyFull) return;
+    if (!settings.autoLike && !settings.autoReplyDraft && !settings.autoReplyFull && !settings.autoFollow) return;
     const now = Date.now();
     if (now < nextAutomationScrollAt) return;
     const humanize = settings.humanizeAutomation !== false;
@@ -1733,7 +1981,7 @@
 
   // --- Observer / init ----------------------------------------------------
   const ARTICLE_SELECTOR = 'article[data-testid="tweet"], article';
-  const OWN_EXTENSION_SELECTOR = '.xee-heat-badge, [data-xee-ai-action], [data-xee-ai-button], [data-xee-views-action], [data-xee-views-link], .xee-ai-panel, .xee-toast';
+  const OWN_EXTENSION_SELECTOR = '.xee-heat-badge, [data-xee-ai-action], [data-xee-ai-button], [data-xee-views-action], [data-xee-views-link], .xee-ai-panel, .xee-leaderboard, .xee-toast';
 
   function isExtensionMutationNode(node) {
     const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
@@ -1770,6 +2018,7 @@
 
   function handleDomMutations(records) {
     const affected = new Set();
+    let leaderboardChanged = false;
     for (const record of records) {
       if (isExtensionMutationNode(record.target)) continue;
       if (record.type === 'childList' && record.addedNodes.length
@@ -1782,11 +2031,20 @@
         if (nearest) addTopLevelArticle(nearest, affected);
       }
       if (record.type === 'childList') {
-        for (const node of record.removedNodes) unindexArticlesInNode(node);
-        for (const node of record.addedNodes) collectArticlesFromNode(node, affected);
+        for (const node of record.removedNodes) {
+          unindexArticlesInNode(node);
+          if (node instanceof HTMLElement && !isExtensionMutationNode(node)
+            && (node.matches(ARTICLE_SELECTOR) || node.querySelector(ARTICLE_SELECTOR))) leaderboardChanged = true;
+        }
+        for (const node of record.addedNodes) {
+          collectArticlesFromNode(node, affected);
+          if (node instanceof HTMLElement && !isExtensionMutationNode(node)
+            && (node.matches(ARTICLE_SELECTOR) || node.querySelector(ARTICLE_SELECTOR))) leaderboardChanged = true;
+        }
       }
     }
     if (affected.size) scheduleRenderForArticles(affected);
+    if (leaderboardChanged) scheduleLeaderboardRender();
     scheduleComposerAiInjection();
   }
 
