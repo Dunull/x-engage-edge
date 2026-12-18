@@ -40,7 +40,7 @@
         .then((res) => postToMain({ type: 'XEE_FOLLOW_COOLDOWN_RESULT', followCooldownUntil: res?.followCooldownUntil || 0 }))
         .catch(() => {});
     } else if (d.type === 'XEE_AI_TRACE') {
-      chrome.runtime.sendMessage({ type: 'XEE_AI_TRACE', stage: d.stage, name: d.name, text: d.text }).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'XEE_AI_TRACE', stage: d.stage, name: d.name, text: d.text, request: d.request }).catch(() => {});
     } else if (d.type === 'XEE_LOG') {
       chrome.runtime.sendMessage({ type: 'XEE_LOG', line: d.line || '' }).catch(() => {});
     } else if (d.type === 'XEE_BUMP_DAILY') {
