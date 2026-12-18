@@ -26,6 +26,12 @@
 
     if (d.type === 'XEE_REQUEST_SETTINGS') {
       loadSettings();
+    } else if (d.type === 'XEE_PAGE_AUTOMATION_REQUEST') {
+      chrome.runtime.sendMessage({ type: 'XEE_GET_PAGE_AUTOMATION' })
+        .then((res) => {
+          if (res?.ok) postToMain({ type: 'XEE_PAGE_AUTOMATION_SYNC', status: res.status || {} });
+        })
+        .catch((e) => console.warn('[XEE bridge] load page automation failed', e));
     } else if (d.type === 'XEE_AI_GENERATE') {
       const requestId = d.requestId || `r${Date.now()}`;
       chrome.runtime.sendMessage({ type: 'XEE_AI_GENERATE', payload: d.payload || {} })
@@ -76,6 +82,18 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg?.type === 'XEE_PAGE_AUTOMATION_GET' || msg?.type === 'XEE_PAGE_AUTOMATION_TOGGLE') {
+      const type = msg.type === 'XEE_PAGE_AUTOMATION_TOGGLE' ? 'XEE_TOGGLE_PAGE_AUTOMATION' : 'XEE_GET_PAGE_AUTOMATION';
+      chrome.runtime.sendMessage({ type, feature: String(msg.feature || '') })
+        .then((res) => {
+          if (res?.ok && type === 'XEE_TOGGLE_PAGE_AUTOMATION') {
+            postToMain({ type: 'XEE_PAGE_AUTOMATION_SYNC', status: res.status || {} });
+          }
+          sendResponse(res || { ok: false, error: '无法读取当前页面的自动化状态。' });
+        })
+        .catch((e) => sendResponse({ ok: false, error: e.message || String(e) }));
+      return true;
+    }
     if (msg?.type === 'XEE_COMMAND') {
       handleShortcut(msg.command).catch((e) => console.warn('[XEE bridge] shortcut failed', e));
       return false;

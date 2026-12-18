@@ -12,7 +12,7 @@ const DEFAULT_SETTINGS = {
   aiBaseUrl: 'https://api.openai.com/v1',
   aiOllamaUrl: 'http://127.0.0.1:11434/api/generate',
   aiOllamaModel: 'qwen2.5:3b',
-  aiSysPrompt: '你是 X 上的普通用户。按照用户指令生成自然、具体、可直接发布的候选回复；只输出候选回复正文，不要解释。',
+  aiSysPrompt: '你是社交平台上的普通网友，用简体中文随口回一句评论。只输出这一句评论本身，最多{max}个字，口语化、像跟朋友聊天，不要引号、不要表情、不要话题标签、不要句末句号。',
   aiPromptTemplates: [
     { id: 'default', name: '默认评论', prompt: '[推文内容]\n\n为我生成针对该推文的{count}条评论，每条评论用代码块包裹' },
     { id: 'short', name: '短评（15字内）', prompt: '[推文内容]\n\n生成{count}条15字以内的口语短评，每条用代码块包裹' },
@@ -23,9 +23,9 @@ const DEFAULT_SETTINGS = {
   aiTemporaryChat: true,
   aiReplyCount: 5,
   maxChars: 15,
+  uiFontScale: 1.2,
   autoLike: false,
   autoReplyDraft: false,
-  autoReplyFull: false,
   dailyLikeLimit: 100,
   chineseOnly: true,
   afterReplyLikeWaitMinMs: 2000,
@@ -43,12 +43,17 @@ const DEFAULT_SETTINGS = {
   ownHandles: '',
   followTarget: '',
   autoFollow: false,
-  autoFollowFull: false,
   leaderboardEnabled: true,
   leaderboardCount: 10,
   themeMode: 'system',
   useTemplateOnFailure: false,
 };
+
+const LEGACY_DEFAULT_AI_SYSTEM_PROMPT = '你是 X 上的普通用户。按照用户指令生成自然、具体、可直接发布的候选回复；只输出候选回复正文，不要解释。';
+const PAGE_AUTOMATION_STORAGE_KEY = 'xeePageAutomationByTab';
+const PAGE_AUTOMATION_DEFAULTS = { autoReplyFull: false, autoFollowFull: false };
+const PAGE_AUTOMATION_FEATURES = new Set(Object.keys(PAGE_AUTOMATION_DEFAULTS));
+let pageAutomationQueue = Promise.resolve();
 
 function todayKey() {
   const d = new Date();
@@ -60,6 +65,10 @@ async function getSettings() {
   const sync = await chrome.storage.sync.get(syncKeys);
   const local = await chrome.storage.local.get(['aiApiKey']);
   const merged = { ...DEFAULT_SETTINGS, ...sync };
+  if (merged.aiSysPrompt === LEGACY_DEFAULT_AI_SYSTEM_PROMPT) {
+    merged.aiSysPrompt = DEFAULT_SETTINGS.aiSysPrompt;
+    await chrome.storage.sync.set({ aiSysPrompt: DEFAULT_SETTINGS.aiSysPrompt });
+  }
   // Keep existing installs' configured cutoff when upgrading from the former
   // heat-score setting; its new meaning is views per hour.
   if (!Object.prototype.hasOwnProperty.call(sync, 'lowVelocityThreshold')
@@ -76,6 +85,65 @@ async function saveSettings(patch) {
   await chrome.storage.sync.set(rest);
   if (aiApiKey !== undefined) await chrome.storage.local.set({ aiApiKey: String(aiApiKey || '') });
   return getSettings();
+}
+
+function isSupportedXPageUrl(value) {
+  try {
+    const url = new URL(String(value || ''));
+    return url.protocol === 'https:' && ['x.com', 'www.x.com', 'pro.x.com'].includes(url.hostname);
+  } catch (_) { return false; }
+}
+
+function requirePageAutomationTab(sender) {
+  if (!sender?.tab || !Number.isInteger(sender.tab.id) || sender.frameId !== 0
+    || !isSupportedXPageUrl(sender.tab.url || sender.url)) {
+    throw new Error('本页自动化按钮只允许从 X 主页面操作。');
+  }
+  return sender.tab.id;
+}
+
+function queuePageAutomationTask(task) {
+  const operation = pageAutomationQueue.then(task);
+  pageAutomationQueue = operation.catch(() => undefined);
+  return operation;
+}
+
+async function handlePageAutomationRequest(message, sender) {
+  const tabId = requirePageAutomationTab(sender);
+  const action = String(message?.action || 'get');
+  const feature = String(message?.feature || '');
+  if (!['get', 'toggle'].includes(action)) throw new Error('无效的本页自动化操作。');
+  if (action === 'toggle' && !PAGE_AUTOMATION_FEATURES.has(feature)) throw new Error('无效的本页自动化功能。');
+
+  return queuePageAutomationTask(async () => {
+    const stored = await chrome.storage.session.get([PAGE_AUTOMATION_STORAGE_KEY]);
+    const allStates = stored[PAGE_AUTOMATION_STORAGE_KEY] || {};
+    const tabKey = String(tabId);
+    const status = { ...PAGE_AUTOMATION_DEFAULTS, ...(allStates[tabKey] || {}) };
+    if (action === 'toggle') {
+      const nextValue = !status[feature];
+      if (feature === 'autoFollowFull' && nextValue) {
+        const current = await getSettings();
+        const targets = String(current.followTarget || '').normalize('NFKC').split(/[,;\n]+/u).map((value) => value.trim()).filter(Boolean);
+        if (!targets.length) throw new Error('请先在自动化设置中填写至少一个关注匹配字符。');
+      }
+      status[feature] = nextValue;
+      if (!status.autoReplyFull && !status.autoFollowFull) delete allStates[tabKey];
+      else allStates[tabKey] = status;
+      await chrome.storage.session.set({ [PAGE_AUTOMATION_STORAGE_KEY]: allStates });
+    }
+    return { ok: true, status };
+  });
+}
+
+async function clearPageAutomationForTab(tabId) {
+  return queuePageAutomationTask(async () => {
+    const stored = await chrome.storage.session.get([PAGE_AUTOMATION_STORAGE_KEY]);
+    const allStates = stored[PAGE_AUTOMATION_STORAGE_KEY] || {};
+    if (!Object.prototype.hasOwnProperty.call(allStates, String(tabId))) return;
+    delete allStates[String(tabId)];
+    await chrome.storage.session.set({ [PAGE_AUTOMATION_STORAGE_KEY]: allStates });
+  });
 }
 
 function normalizeLastAiRequest(value) {
@@ -423,10 +491,23 @@ chrome.runtime.onInstalled.addListener(async () => {
   });
 });
 
+chrome.tabs.onRemoved.addListener((tabId) => {
+  clearPageAutomationForTab(tabId).catch((error) => console.warn('[XEE] 清理本页自动化状态失败', error));
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.url && !isSupportedXPageUrl(changeInfo.url)) {
+    clearPageAutomationForTab(tabId).catch((error) => console.warn('[XEE] 清理本页自动化状态失败', error));
+  }
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     try {
-      if (message.type === 'XEE_GET_SETTINGS') {
+      if (message.type === 'XEE_GET_PAGE_AUTOMATION' || message.type === 'XEE_TOGGLE_PAGE_AUTOMATION') {
+        const action = message.type === 'XEE_TOGGLE_PAGE_AUTOMATION' ? 'toggle' : 'get';
+        sendResponse(await handlePageAutomationRequest({ ...message, action }, sender));
+      } else if (message.type === 'XEE_GET_SETTINGS') {
         sendResponse({ ok: true, settings: await getSettings() });
       } else if (message.type === 'XEE_SAVE_SETTINGS') {
         sendResponse({ ok: true, settings: await saveSettings(message.patch) });
