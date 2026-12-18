@@ -1,0 +1,355 @@
+// X Engage Edge — background service worker
+// 设置/每日状态留在扩展进程；第三方 AI 请求从此处发出，页面脚本不会接触 API Key。
+
+const DEFAULT_SETTINGS = {
+  trending: 1000,
+  viral: 10000,
+  badgeStyle: 'pill-solid',
+  showBookmarkCount: true,
+  aiProvider: 'x-grok',
+  aiModel: 'grok-3-latest',
+  aiBaseUrl: 'https://api.openai.com/v1',
+  aiOllamaUrl: 'http://127.0.0.1:11434/api/generate',
+  aiOllamaModel: 'qwen2.5:3b',
+  aiSysPrompt: '你是 X 上的普通用户。按照用户指令生成自然、具体、可直接发布的候选回复；只输出候选回复正文，不要解释。',
+  aiPromptTemplates: [
+    { id: 'default', name: '默认评论', prompt: '[推文内容]\n\n为我生成针对该推文的{count}条评论，每条评论用代码块包裹' },
+    { id: 'short', name: '短评（15字内）', prompt: '[推文内容]\n\n生成{count}条15字以内的口语短评，每条用代码块包裹' },
+    { id: 'friendly', name: '友好互动', prompt: '[推文内容]\n\n生成{count}条友好、真诚的互动评论，每条用代码块包裹' },
+    { id: 'question', name: '提问引导', prompt: '[推文内容]\n\n生成{count}条能引导讨论的提问式评论，每条用代码块包裹' },
+  ],
+  aiSelectedPromptId: 'default',
+  aiTemporaryChat: true,
+  aiReplyCount: 5,
+  maxChars: 15,
+  autoLike: false,
+  autoReplyDraft: false,
+  autoReplyFull: false,
+  dailyReplyLimit: 20,
+  dailyLikeLimit: 100,
+  chineseOnly: true,
+  replyDelayMinMs: 25000,
+  replyDelayMaxMs: 70000,
+  enterPostWaitMinMs: 8000,
+  enterPostWaitMaxMs: 13000,
+  followIntervalMinMs: 2000,
+  followIntervalMaxMs: 5000,
+  ownHandles: '',
+  followTarget: '',
+  autoFollow: false,
+  useTemplateOnFailure: false,
+};
+
+function todayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+async function getSettings() {
+  const sync = await chrome.storage.sync.get(DEFAULT_SETTINGS);
+  const local = await chrome.storage.local.get(['aiApiKey']);
+  const merged = { ...DEFAULT_SETTINGS, ...sync };
+  merged.aiApiKey = local.aiApiKey || '';
+  return merged;
+}
+
+async function saveSettings(patch) {
+  const { aiApiKey, ...rest } = patch || {};
+  await chrome.storage.sync.set(rest);
+  if (aiApiKey !== undefined) await chrome.storage.local.set({ aiApiKey: String(aiApiKey || '') });
+  return getSettings();
+}
+
+async function getStatus() {
+  const local = await chrome.storage.local.get(['daily', 'lastAiReq', 'lastAiResp', 'lastAiName', 'logs']);
+  const daily = local.daily || {};
+  if (daily.date !== todayKey()) {
+    daily.date = todayKey();
+    daily.replyCount = 0;
+    daily.draftCount = 0;
+    daily.likeCount = 0;
+    daily.done = {};
+    await chrome.storage.local.set({ daily });
+  }
+  return {
+    date: daily.date,
+    replyCount: daily.replyCount || 0,
+    draftCount: daily.draftCount || 0,
+    likeCount: daily.likeCount || 0,
+    doneCount: Object.keys(daily.done || {}).length,
+    lastAiReq: local.lastAiReq || '',
+    lastAiResp: local.lastAiResp || '',
+    lastAiName: local.lastAiName || '',
+    logs: local.logs || [],
+  };
+}
+
+async function appendLog(line) {
+  const { logs } = await chrome.storage.local.get(['logs']);
+  const arr = Array.isArray(logs) ? logs : [];
+  arr.push(`${new Date().toLocaleTimeString()}  ${line}`);
+  while (arr.length > 200) arr.shift();
+  await chrome.storage.local.set({ logs: arr });
+}
+
+function validTweetId(tweetId) {
+  return /^\d{1,30}$/.test(String(tweetId || ''));
+}
+
+async function bumpDaily(kind, tweetId) {
+  if (!['reply', 'draft', 'like'].includes(kind)) throw new Error('无效的每日计数类型。');
+  if (!validTweetId(tweetId)) throw new Error('无效的帖子 ID。');
+  const { daily } = await chrome.storage.local.get(['daily']);
+  const d = daily && daily.date === todayKey() ? daily : { date: todayKey(), replyCount: 0, draftCount: 0, likeCount: 0, done: {} };
+  if (kind === 'reply') d.replyCount = (d.replyCount || 0) + 1;
+  if (kind === 'draft') d.draftCount = (d.draftCount || 0) + 1;
+  if (kind === 'like') d.likeCount = (d.likeCount || 0) + 1;
+  if (tweetId) {
+    d.done = d.done || {};
+    const previous = d.done[tweetId];
+    d.done[tweetId] = previous && typeof previous === 'object' ? previous : (previous ? { done: true } : {});
+    d.done[tweetId][kind || 'done'] = true;
+  }
+  await chrome.storage.local.set({ daily: d });
+  return d;
+}
+
+async function markDone(tweetId, kind = 'done') {
+  if (!validTweetId(tweetId) || !['done', 'like', 'draft', 'reply', 'follow'].includes(kind)) return;
+  const { daily } = await chrome.storage.local.get(['daily']);
+  const d = daily && daily.date === todayKey() ? daily : { date: todayKey(), replyCount: 0, draftCount: 0, likeCount: 0, done: {} };
+  d.done = d.done || {};
+  const previous = d.done[tweetId];
+  d.done[tweetId] = previous && typeof previous === 'object' ? previous : (previous ? { done: true } : {});
+  d.done[tweetId][kind || 'done'] = true;
+  await chrome.storage.local.set({ daily: d });
+}
+
+async function isDone(tweetId, kind = 'done') {
+  if (!validTweetId(tweetId) || !['done', 'like', 'draft', 'reply', 'follow'].includes(kind)) return false;
+  const { daily } = await chrome.storage.local.get(['daily']);
+  if (!daily || daily.date !== todayKey()) return false;
+  const value = daily.done && daily.done[tweetId];
+  if (value && typeof value === 'object') return !!value[kind || 'done'];
+  return kind === 'done' && !!value;
+}
+
+async function enforceAiRateLimit(sender) {
+  if (!sender?.tab || sender.frameId !== 0) throw new Error('AI 请求只允许来自 X 主页面。');
+  let origin = '';
+  try { origin = new URL(sender.tab.url || sender.url || '').origin; } catch (_) {}
+  if (!['https://x.com', 'https://www.x.com', 'https://pro.x.com'].includes(origin)) {
+    throw new Error('AI 请求只允许来自 X 主页面。');
+  }
+  const now = Date.now();
+  const { aiRateLimits = {} } = await chrome.storage.local.get(['aiRateLimits']);
+  const key = String(sender.tab.id);
+  const times = (Array.isArray(aiRateLimits[key]) ? aiRateLimits[key] : []).filter((time) => now - time < 60000);
+  if (times.length >= 5) throw new Error('AI 请求过于频繁，请稍等一分钟后再试。');
+  times.push(now);
+  const next = {};
+  for (const [tabId, values] of Object.entries(aiRateLimits)) {
+    const recent = Array.isArray(values) ? values.filter((time) => now - time < 60000) : [];
+    if (recent.length) next[tabId] = recent;
+  }
+  next[key] = times;
+  const keep = Object.entries(next).slice(-30);
+  await chrome.storage.local.set({ aiRateLimits: Object.fromEntries(keep) });
+}
+
+// ---------- AI providers (API keys stay in extension storage) -------------
+function cleanKey(key) { return String(key || '').trim(); }
+
+async function fetchText(url, options, timeoutMs = 30000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    const text = await response.text();
+    return { status: response.status, text };
+  } finally { clearTimeout(timer); }
+}
+
+async function askGemini(settings, system, user) {
+  const key = cleanKey(settings.aiApiKey);
+  if (!key) throw new Error('Gemini 需要在设置中填写 API Key。');
+  let model = String(settings.aiModel || 'gemini-2.5-flash').replace(/^models\//, '');
+  if (!model || model === 'openai') model = 'gemini-2.5-flash';
+  const response = await fetchText(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      generationConfig: { temperature: 1.1, maxOutputTokens: 768 },
+    }),
+  }, 30000);
+  if (response.status >= 300) throw new Error(`Gemini HTTP ${response.status}: ${response.text.slice(0, 180)}`);
+  const json = JSON.parse(response.text);
+  const text = json?.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('') || '';
+  if (!text && json?.error) throw new Error(`Gemini: ${json.error.message || '未知错误'}`);
+  return text;
+}
+
+async function askOpenAICompat(settings, system, user) {
+  const base = String(settings.aiBaseUrl || '').replace(/\/+$/, '');
+  if (!base) throw new Error('AI Base URL 为空。');
+  const headers = { 'content-type': 'application/json' };
+  const key = cleanKey(settings.aiApiKey);
+  if (key) headers.authorization = `Bearer ${key}`;
+  const response = await fetchText(`${base}/chat/completions`, {
+    method: 'POST', headers,
+    body: JSON.stringify({
+      model: settings.aiModel || 'gpt-4o-mini',
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      temperature: 1.1,
+    }),
+  }, 30000);
+  if (response.status >= 300) throw new Error(`AI HTTP ${response.status}: ${response.text.slice(0, 180)}`);
+  const json = JSON.parse(response.text);
+  const text = json?.choices?.[0]?.message?.content || '';
+  if (!text && json?.error) throw new Error(`AI: ${json.error.message || '未知错误'}`);
+  return text;
+}
+
+async function askOllama(settings, system, user) {
+  const url = settings.aiOllamaUrl || 'http://127.0.0.1:11434/api/generate';
+  const response = await fetchText(url, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: settings.aiOllamaModel || 'qwen2.5:3b', prompt: `${system}\n${user}`, stream: false, options: { temperature: 1.0 } }),
+  }, 45000);
+  if (response.status >= 300) throw new Error(`Ollama HTTP ${response.status}: ${response.text.slice(0, 160)}`);
+  return JSON.parse(response.text)?.response || '';
+}
+
+async function ollamaAlive(settings) {
+  try {
+    let base = settings.aiOllamaUrl || 'http://127.0.0.1:11434/api/generate';
+    const apiAt = base.indexOf('/api/');
+    if (apiAt > 0) base = base.slice(0, apiAt);
+    const response = await fetchText(`${base}/api/tags`, { method: 'GET' }, 1500);
+    return response.status >= 200 && response.status < 300;
+  } catch (_) { return false; }
+}
+
+async function askPollinations(settings, system, user) {
+  const model = settings.aiModel && !String(settings.aiModel).includes('gemini') ? settings.aiModel : 'openai';
+  const seed = Math.floor(Math.random() * 999983);
+  const requestBody = JSON.stringify({
+    model,
+    messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+    temperature: 1.15,
+    seed,
+    private: true,
+  });
+  const response = await fetchText('https://text.pollinations.ai/openai?referrer=x-engage-edge', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: requestBody,
+  }, 30000);
+  if (response.status === 402 || response.status === 429) throw new Error('Pollinations 限流，请稍后再试。');
+  if (response.status >= 300) throw new Error(`Pollinations HTTP ${response.status}: ${response.text.slice(0, 160)}`);
+  const json = JSON.parse(response.text);
+  return json?.choices?.[0]?.message?.content || '';
+}
+
+function templateReply() {
+  const replies = ['哈哈哈有道理', '这个真不错', '太真实了', '学到了，谢谢分享', '我也这么觉得', '哈哈哈同感'];
+  return replies[Math.floor(Math.random() * replies.length)];
+}
+
+async function runAiPrompt(settings, system, user) {
+  const provider = settings.aiProvider;
+  const call = async (name, fn) => {
+    try {
+      const text = await fn();
+      if (text) {
+        await chrome.storage.local.set({ lastAiName: name, lastAiResp: text });
+        return text;
+      }
+      await chrome.storage.local.set({ lastAiName: `${name} ✕` });
+      return '';
+    } catch (error) {
+      await chrome.storage.local.set({ lastAiName: `${name} ✕` });
+      await appendLog(`AI 失败 (${name}) ${error.message}`);
+      throw error;
+    }
+  };
+  if (provider === 'x-grok') throw new Error('Grok 生成需要在 X 页面内完成，请使用时间线上的 AI 按钮。');
+  if (provider === 'ollama') return call('Ollama', () => askOllama(settings, system, user));
+  if (provider === 'gemini') return call('Gemini', () => askGemini(settings, system, user));
+  if (provider === 'openai') return call('OpenAI 兼容接口', () => askOpenAICompat(settings, system, user));
+  if (provider === 'pollinations') return call('Pollinations', () => askPollinations(settings, system, user));
+
+  // 自动回退：Ollama → OpenAI 兼容接口 → Pollinations。
+  if (await ollamaAlive(settings)) {
+    const text = await call('Ollama', () => askOllama(settings, system, user)).catch(() => '');
+    if (text) return text;
+  }
+  if (settings.aiBaseUrl && cleanKey(settings.aiApiKey)) {
+    const text = await call('OpenAI 兼容接口', () => askOpenAICompat(settings, system, user)).catch(() => '');
+    if (text) return text;
+  }
+  const text = await call('Pollinations', () => askPollinations(settings, system, user)).catch(() => '');
+  if (text) return text;
+  if (settings.useTemplateOnFailure) return templateReply();
+  throw new Error('所有 AI 服务商均不可用，请检查设置。');
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const existing = await chrome.storage.sync.get(Object.keys(DEFAULT_SETTINGS));
+  await chrome.storage.sync.set({ ...DEFAULT_SETTINGS, ...existing });
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  (async () => {
+    try {
+      if (message.type === 'XEE_GET_SETTINGS') {
+        sendResponse({ ok: true, settings: await getSettings() });
+      } else if (message.type === 'XEE_SAVE_SETTINGS') {
+        sendResponse({ ok: true, settings: await saveSettings(message.patch) });
+      } else if (message.type === 'XEE_GET_STATUS') {
+        sendResponse({ ok: true, status: await getStatus() });
+      } else if (message.type === 'XEE_AI_GENERATE') {
+        await enforceAiRateLimit(sender);
+        const current = await getSettings();
+        const { sys, usr } = message.payload || {};
+        if (!sys || !usr || String(usr).length > 12000) throw new Error('AI 提示内容为空或过长。');
+        await chrome.storage.local.set({ lastAiReq: `[${current.aiProvider}] ${current.aiModel}\n\n${usr}` });
+        const text = await runAiPrompt(current, String(sys).slice(0, 4000), String(usr));
+        sendResponse({ ok: true, text });
+      } else if (message.type === 'XEE_TEST_AI') {
+        const current = await getSettings();
+        const text = await runAiPrompt(current, '你是社交平台上的普通网友，只输出一条自然简短的测试回复。', '测试帖子：今天天气不错');
+        sendResponse({ ok: true, text });
+      } else if (message.type === 'XEE_AI_TRACE') {
+        const text = String(message.text || '').slice(0, 20000);
+        if (message.stage === 'request') await chrome.storage.local.set({ lastAiReq: `[${String(message.name || 'AI').slice(0, 50)}]\\n\\n${text}` });
+        if (message.stage === 'response') await chrome.storage.local.set({ lastAiName: String(message.name || 'AI').slice(0, 50), lastAiResp: text });
+        sendResponse({ ok: true });
+      } else if (message.type === 'XEE_LOG') {
+        await appendLog(String(message.line || '').slice(0, 500));
+        sendResponse({ ok: true });
+      } else if (message.type === 'XEE_BUMP_DAILY') {
+        const daily = await bumpDaily(message.kind, message.tweetId);
+        sendResponse({ ok: true, daily });
+      } else if (message.type === 'XEE_MARK_DONE') {
+        await markDone(message.tweetId, message.kind || 'done');
+        sendResponse({ ok: true });
+      } else if (message.type === 'XEE_IS_DONE') {
+        sendResponse({ ok: true, done: await isDone(message.tweetId, message.kind || 'done') });
+      } else if (message.type === 'XEE_RESET_DAILY') {
+        await chrome.storage.local.set({ daily: { date: todayKey(), replyCount: 0, draftCount: 0, likeCount: 0, done: {} } });
+        sendResponse({ ok: true });
+      } else {
+        sendResponse({ ok: false, error: '未知请求类型。' });
+      }
+    } catch (error) {
+      sendResponse({ ok: false, error: error.message || String(error) });
+    }
+  })();
+  return true;
+});
+
+chrome.commands.onCommand.addListener(async (command) => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id) chrome.tabs.sendMessage(tab.id, { type: 'XEE_COMMAND', command }).catch(() => {});
+});
