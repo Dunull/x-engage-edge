@@ -1,6 +1,7 @@
 const DEFAULTS = {
   trending: 1000,
   viral: 10000,
+  wiltedThreshold: 20,
   badgeStyle: 'pill-solid',
   showBookmarkCount: true,
   aiProvider: 'x-grok',
@@ -53,6 +54,7 @@ let settingsLoaded = false;
 let saveQueue = Promise.resolve();
 let activeSettingsSaves = 0;
 let saveErrorMessage = '';
+let followCooldownUntil = 0;
 const autoSaveTimers = new Map();
 const darkScheme = window.matchMedia?.('(prefers-color-scheme: dark)') || null;
 
@@ -81,6 +83,23 @@ darkScheme?.addEventListener?.('change', () => {
   if ((settings.themeMode || 'system') === 'system') applyPopupTheme('system');
 });
 
+function renderFollowCooldown() {
+  const remainingMs = Math.max(0, followCooldownUntil - Date.now());
+  const remainingSeconds = Math.ceil(remainingMs / 1000);
+  const formatted = `${String(Math.floor(remainingSeconds / 60)).padStart(2, '0')}:${String(remainingSeconds % 60).padStart(2, '0')}`;
+  const overview = $('overview-follow-cooldown');
+  if (overview) {
+    overview.textContent = remainingMs ? formatted : '无';
+    overview.dataset.state = remainingMs ? 'active' : 'inactive';
+    overview.title = remainingMs ? 'X 关注限流后暂停自动关注 2 分钟' : '当前没有关注冷却';
+  }
+  const panel = $('follow-cooldown');
+  if (panel) {
+    panel.hidden = !remainingMs;
+    panel.textContent = remainingMs ? `检测到关注限流，自动关注暂停：${formatted}` : '未触发关注冷却。';
+  }
+}
+
 function updateOverviewStatus() {
   const flags = [
     ['overview-auto-like', settings.autoLike],
@@ -103,6 +122,7 @@ function updateOverviewStatus() {
   const provider = $('overview-ai-provider');
   if (provider) provider.textContent = providers[settings.aiProvider] || '未配置';
   applyPopupTheme(settings.themeMode || 'system');
+  renderFollowCooldown();
 }
 
 async function sendMessage(message) {
@@ -192,6 +212,7 @@ function fillForm() {
   setValue('theme-mode', settings.themeMode || 'system');
   setValue('trending-threshold', settings.trending);
   setValue('viral-threshold', settings.viral);
+  setValue('wilted-threshold', settings.wiltedThreshold);
   setValue('badge-style', settings.badgeStyle);
   setValue('show-bookmarks', settings.showBookmarkCount);
   updateKeyState();
@@ -424,12 +445,15 @@ function buildBadgePatch() {
     const value = Number($(id).value);
     return Number.isFinite(value) && value > 0 ? value : fallback;
   };
+  const rawWilted = $('wilted-threshold').value.trim();
+  const wiltedValue = rawWilted === '' ? 20 : Number(rawWilted);
   return {
     themeMode: $('theme-mode').value,
     leaderboardEnabled: $('leaderboard-enabled').checked,
     leaderboardCount: Math.max(5, Math.min(20, Number($('leaderboard-count').value) || 10)),
     trending: Math.max(1, number('trending-threshold', 1000)),
     viral: Math.max(1, number('viral-threshold', 10000)),
+    wiltedThreshold: Math.max(0, Math.min(100, Number.isFinite(wiltedValue) ? wiltedValue : 20)),
     badgeStyle: $('badge-style').value,
     showBookmarkCount: $('show-bookmarks').checked,
   };
@@ -547,7 +571,7 @@ function onSettingChanged(id, group, immediate) {
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat'],
   automation: ['auto-like', 'auto-draft', 'auto-reply-full', 'chinese-only', 'daily-like-limit', 'own-handles', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'auto-follow-full', 'follow-target', 'follow-interval'],
-  display: ['theme-mode', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'badge-style', 'show-bookmarks'],
+  display: ['theme-mode', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'wilted-threshold', 'badge-style', 'show-bookmarks'],
 };
 
 for (const [group, ids] of Object.entries(AUTO_SAVE_GROUPS)) {
@@ -568,6 +592,8 @@ async function refreshStatus() {
     const status = response.status || {};
     $('reply-count').textContent = `${status.replyCount || 0} / ${status.draftCount || 0}`;
     $('like-count').textContent = String(status.likeCount || 0);
+    followCooldownUntil = Math.max(followCooldownUntil, Number(status.followCooldownUntil) || 0);
+    renderFollowCooldown();
     $('last-request').textContent = status.lastAiReq || '尚无记录';
     $('last-response').textContent = status.lastAiResp || '尚无记录';
     const tab = await activeTab();
@@ -583,6 +609,12 @@ async function refreshStatus() {
 setInterval(() => {
   if (!document.hidden) void refreshStatus();
 }, 15000);
+setInterval(renderFollowCooldown, 1000);
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area !== 'local' || !changes.followCooldownUntil) return;
+  followCooldownUntil = Number(changes.followCooldownUntil.newValue) || 0;
+  renderFollowCooldown();
+});
 
 $('open-x').addEventListener('click', async () => {
   await chrome.tabs.create({ url: 'https://x.com/home' });

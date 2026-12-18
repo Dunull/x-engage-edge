@@ -144,6 +144,10 @@ input::placeholder, textarea::placeholder { color: #b5afb9; }
 .automation-actions { margin: 9px 0 1px; }
 .shortcut-card { background: var(--card); }
 .field-warning { color: var(--danger) !important; font-weight: 650 !important; }
+.follow-cooldown { margin: -2px 0 9px; padding: 8px 10px; border: 1px solid #edd8c5; border-radius: 8px; color: #8a5625; background: #fff8ee; font-size: 10px; font-weight: 650; }
+#overview-follow-cooldown[data-state="active"] { color: #a15a29; }
+:root[data-theme="dark"] .follow-cooldown { border-color: #59452f; color: #edc58b; background: #2d261f; }
+:root[data-theme="dark"] #overview-follow-cooldown[data-state="active"] { color: #f0bd7d; }
 .settings-save-state { max-width: 115px; overflow: hidden; color: #8e8793; text-overflow: ellipsis; white-space: nowrap; }
 .settings-save-state[data-state="saved"] { color: #4b8c60; }
 .settings-save-state[data-state="pending"], .settings-save-state[data-state="saving"] { color: #a47b32; }

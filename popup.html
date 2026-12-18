@@ -34,7 +34,7 @@
           <label class="switch"><input id="auto-follow-full" type="checkbox" aria-label="全自动关注"><span></span></label>
         </div>
         <div class="control-row">
-          <div><strong>全自动回复</strong><small>依次处理当前可见帖子并填入 AI 草稿；不会自动发送，每条需检查并手动发送或关闭后继续。</small></div>
+          <div><strong>全自动回复</strong><small>自动前往主页、打开帖子并读取非广告评论，生成后发送回复，再返回时间线；会跳过自己的帖子。</small></div>
           <label class="switch"><input id="auto-reply-full" type="checkbox" aria-label="全自动回复"><span></span></label>
         </div>
       </section>
@@ -59,6 +59,7 @@
           <div class="overview-status-row"><span>AI 回复草稿</span><strong id="overview-auto-draft">关闭</strong></div>
           <div class="overview-status-row"><span>基础自动关注</span><strong id="overview-auto-follow">关闭</strong></div>
           <div class="overview-status-row"><span>全自动关注</span><strong id="overview-auto-follow-full">关闭</strong></div>
+          <div class="overview-status-row"><span>关注冷却</span><strong id="overview-follow-cooldown">无</strong></div>
           <div class="overview-status-row"><span>全自动回复</span><strong id="overview-auto-reply-full">关闭</strong></div>
           <div class="overview-status-row"><span>本页热度榜</span><strong id="overview-leaderboard">开启</strong></div>
         </div>
@@ -109,7 +110,7 @@
         <div class="field-grid">
           <label class="field"><span>自动点赞上限</span><input id="daily-like-limit" type="number" min="1" max="2000" step="1"></label>
         </div>
-        <small>每日限额只在对应自动化开关启用时生效（此处为自动点赞上限）；自动生成的回复草稿不计入、也不受每日限额限制。AI 回复只填入草稿，不会自动发送。</small>
+        <small>每日限额只在对应自动化开关启用时生效（此处为自动点赞上限）；自动生成的草稿不计入、也不受每日回复限额限制。仅「全自动回复」会自动发送，自动草稿和手动 AI 候选仍需检查后手动发送。</small>
         <label class="field"><span>自己的 X 用户名（逗号分隔）</span><input id="own-handles" type="text" placeholder="例如：myhandle, secondhandle"></label>
       </div>
       <div class="settings-card">
@@ -144,11 +145,12 @@
         <div class="control-row"><div><strong>自动关注</strong><small>只关注当前已显示的匹配用户；不自动搜索或滚动页面</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
         <label class="field"><span>关注用户名包含字符</span><input id="follow-target" type="text" placeholder="例如：开源，AI 产品；San Jose"><small>使用英文或中文逗号、分号分隔；匹配用户显示名称或简介中包含的字符。开启前至少填写一个字符。</small><small class="field-warning" id="follow-target-warning" hidden>请先填写至少一个关注匹配字符。</small></label>
         <label class="field"><span>关注间隔（秒）</span><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="60"><small>每次关注后等待此间隔；实际延迟会自动按 ±20% 抖动。</small></label>
+        <div class="follow-cooldown" id="follow-cooldown" role="status" aria-live="polite" hidden>未触发关注冷却。</div>
       </div>
       <div class="test-result" id="automation-feedback" hidden></div>
       <button id="view-logs" class="button button-secondary full-width">查看运行日志</button>
       <section class="logs-panel" id="logs-panel" hidden><div class="logs-title"><strong>运行日志</strong><button id="close-logs" class="text-button">收起</button></div><pre id="logs-content">暂无日志</pre></section>
-      <p class="safety-note">所有设置会自动保存。自动点赞、自动生成草稿、自动关注（仅当前可见用户）、全自动关注和全自动回复默认关闭；自动回复只生成草稿，不会自动发送。</p>
+      <p class="safety-note">所有设置会自动保存。自动点赞、自动生成草稿、自动关注（仅当前可见用户）、全自动关注和全自动回复默认关闭。手动 AI 按钮与自动草稿只填入草稿；开启「全自动回复」后会自动发送生成的回复。</p>
     </section>
 
     <section class="tab-panel" id="tab-badges">
@@ -168,6 +170,7 @@
         <div class="field-grid">
           <label class="field"><span>上升阈值（浏览/小时）</span><input id="trending-threshold" type="number" min="1" step="100"></label>
           <label class="field"><span>爆热阈值（浏览/小时）</span><input id="viral-threshold" type="number" min="1" step="100"></label>
+          <label class="field"><span>枯萎的草阈值（热度指数 ≤）</span><input id="wilted-threshold" type="number" min="0" max="100" step="1"><small>热度指数不高于此值时显示 🥀；默认 20。</small></label>
         </div>
         <label class="field"><span>徽章样式</span><select id="badge-style"><option value="pill-solid">彩色胶囊</option><option value="inline-classic">简洁文字</option><option value="pill-icon">紧凑胶囊</option></select></label>
         <label class="check-row"><input id="show-bookmarks" type="checkbox"><span>在热度提示中包含书签数</span></label>

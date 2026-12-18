@@ -35,6 +35,10 @@
       chrome.runtime.sendMessage({ type: 'XEE_GET_STATUS' })
         .then((res) => postToMain({ type: 'XEE_STATUS_RESULT', requestId: d.requestId, ok: !!res?.ok, status: res?.status || null }))
         .catch(() => {});
+    } else if (d.type === 'XEE_FOLLOW_RATE_LIMIT') {
+      chrome.runtime.sendMessage({ type: 'XEE_FOLLOW_RATE_LIMIT', reason: String(d.reason || '').slice(0, 120) })
+        .then((res) => postToMain({ type: 'XEE_FOLLOW_COOLDOWN_RESULT', followCooldownUntil: res?.followCooldownUntil || 0 }))
+        .catch(() => {});
     } else if (d.type === 'XEE_AI_TRACE') {
       chrome.runtime.sendMessage({ type: 'XEE_AI_TRACE', stage: d.stage, name: d.name, text: d.text }).catch(() => {});
     } else if (d.type === 'XEE_LOG') {
@@ -44,7 +48,9 @@
         .then((res) => postToMain({ type: 'XEE_DAILY_RESULT', requestId: d.requestId, ok: !!res?.ok, daily: res?.daily }))
         .catch(() => {});
     } else if (d.type === 'XEE_MARK_DONE') {
-      chrome.runtime.sendMessage({ type: 'XEE_MARK_DONE', tweetId: d.tweetId, kind: d.kind }).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'XEE_MARK_DONE', tweetId: d.tweetId, kind: d.kind })
+        .then((res) => postToMain({ type: 'XEE_DONE_RESULT', requestId: d.requestId, ok: !!res?.ok, done: !!res?.ok }))
+        .catch(() => postToMain({ type: 'XEE_DONE_RESULT', requestId: d.requestId, ok: false, done: false }));
     } else if (d.type === 'XEE_IS_DONE') {
       chrome.runtime.sendMessage({ type: 'XEE_IS_DONE', tweetId: d.tweetId, kind: d.kind })
         .then((res) => postToMain({ type: 'XEE_DONE_RESULT', requestId: d.requestId, ok: !!res?.ok, done: !!res?.done }))
