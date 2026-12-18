@@ -1,81 +1,101 @@
-/* X Engage Edge — timeline styles */
+/* Heat badge layout and colours follow X Viral Monitor's pill/inline styles. */
 .xee-heat-badge,
-.xee-ai-button,
+.xee-ai-composer-button,
+.xee-ai-actions-host,
 .xee-ai-panel,
 .xee-toast { box-sizing: border-box; }
 
 .xee-heat-badge {
-  --xee-heat-fg: #456047;
-  --xee-heat-bg: #e8f2df;
-  --xee-heat-border: #c6d9b9;
   display: inline-flex !important;
   align-items: center;
+  align-self: center;
+  flex-shrink: 0;
   gap: 4px;
-  flex: 0 0 auto;
-  max-width: min(100%, 260px);
-  margin: 0 7px 0 4px;
-  padding: 3px 8px;
-  border: 1px solid var(--xee-heat-border);
-  border-radius: 999px;
-  color: var(--xee-heat-fg);
-  background: var(--xee-heat-bg);
-  font: 600 11px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  letter-spacing: .01em;
-  white-space: nowrap;
-  vertical-align: middle;
-  cursor: help;
-  user-select: none;
-}
-.xee-heat-icon { font-size: 12px; line-height: 1; }
-.xee-heat-label { overflow: hidden; text-overflow: ellipsis; }
-.xee-heat-score { opacity: .72; font-size: 10px; font-weight: 700; }
-.xee-heat-badge.xee-tier-trending { --xee-heat-fg: #9a5810; --xee-heat-bg: #fff0d8; --xee-heat-border: #f2d4a7; }
-.xee-heat-badge.xee-tier-viral { --xee-heat-fg: #a13a2b; --xee-heat-bg: #ffe7e0; --xee-heat-border: #f3beb3; }
-.xee-heat-badge.xee-no-data { --xee-heat-fg: #777b80; --xee-heat-bg: #f1f2f3; --xee-heat-border: #dfe1e2; font-weight: 500; }
-.xee-heat-badge[data-style="inline-classic"] { padding: 0 3px; border: 0; border-radius: 0; background: transparent; font-weight: 650; }
-.xee-heat-badge[data-style="pill-icon"] .xee-heat-label { max-width: 82px; }
-.xee-heat-badge.xee-hide-bookmarks { }
-
-/* Keep the AI action visually native by reusing X's Reply button classes and pill markup. */
-button.xee-ai-button.x-engagement-button {
-  width: 100%;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  font: inherit;
-}
-button.xee-ai-button.x-engagement-button .x-engagement-pill,
-a.xee-views-link.x-engagement-button .x-engagement-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  width: 100%;
-}
-button.xee-ai-button:not(.x-engagement-button) {
-  display: inline-flex !important;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-width: 54px;
-  height: 36px;
-  margin: 0;
-  padding: 0 10px;
+  margin-left: auto;
+  margin-right: 4px;
+  padding: 2px 7px;
   border: 0;
   border-radius: 999px;
-  color: inherit;
-  background: transparent;
-  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  height: fit-content;
+  color: #fff;
+  vertical-align: middle;
+  cursor: default;
+  user-select: none;
+  white-space: nowrap;
 }
-button.xee-ai-button:hover { color: #7653d8; }
-button.xee-ai-button:focus-visible,
-a.xee-views-link:focus-visible { outline: 2px solid #8b72e8; outline-offset: 2px; }
-a.xee-views-link { color: inherit; text-decoration: none; }
-a.xee-views-link.x-engagement-button { display: inline-flex; width: 100%; }
-a.xee-views-link:not(.x-engagement-button) {
+.xee-heat-badge::before { content: attr(data-prefix); }
+.xee-heat-badge::after { content: attr(data-velocity) "/h"; }
+.xee-heat-badge.xee-badge--green { color: #0f6b32; background: rgba(22, 163, 74, .25); }
+.xee-heat-badge.xee-badge--orange { color: #c2410c; background: rgba(234, 88, 12, .25); }
+.xee-heat-badge.xee-badge--red { color: #b91c1c; background: rgba(220, 38, 38, .25); }
+.xee-heat-badge.xee-no-data { color: #777b80; background: #f1f2f3; font-weight: 500; }
+
+.xee-heat-badge[data-style="inline-classic"] {
+  gap: 0;
+  margin-left: auto;
+  margin-right: 4px;
+  padding: 0;
+  border-radius: 0;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  color: rgb(83, 100, 113);
+  background: transparent;
+  transition: color .2s;
+}
+.xee-heat-badge[data-style="inline-classic"]::before { content: attr(data-prefix) " " attr(data-velocity) "/h"; }
+.xee-heat-badge[data-style="inline-classic"]::after { content: ""; }
+.xee-heat-badge[data-style="inline-classic"]:hover { color: rgb(29, 155, 240); }
+.xee-heat-badge[data-style="inline-classic"].xee-badge--green { color: #0f6b32; }
+.xee-heat-badge[data-style="inline-classic"].xee-badge--orange { color: #ff9800; }
+.xee-heat-badge[data-style="inline-classic"].xee-badge--red { color: #f44336; }
+
+.xee-heat-badge[data-style="pill-icon"]::before {
+  content: "";
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  background-color: currentColor;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+.xee-heat-badge[data-style="pill-icon"].xee-badge--green::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 20h10'/%3E%3Cpath d='M10 20c5.5-2.5.8-6.4 3-10'/%3E%3Cpath d='M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8z'/%3E%3Cpath d='M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 20h10'/%3E%3Cpath d='M10 20c5.5-2.5.8-6.4 3-10'/%3E%3Cpath d='M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8z'/%3E%3Cpath d='M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2z'/%3E%3C/svg%3E");
+}
+.xee-heat-badge[data-style="pill-icon"].xee-badge--orange::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z'/%3E%3Cpath d='m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z'/%3E%3Cpath d='M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0'/%3E%3Cpath d='M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z'/%3E%3Cpath d='m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z'/%3E%3Cpath d='M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0'/%3E%3Cpath d='M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5'/%3E%3C/svg%3E");
+}
+.xee-heat-badge[data-style="pill-icon"].xee-badge--red::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z'/%3E%3C/svg%3E");
+}
+.xee-heat-badge.xee-no-data::before,
+.xee-heat-badge.xee-no-data::after { content: ""; }
+
+/* The chart counter uses the same X web engagement slot/pill as x-viral-monitor. */
+.xee-views-action { min-width: 0; }
+a.xee-views-link {
+  color: inherit;
+  text-decoration: none;
   display: inline-flex;
   align-items: center;
+  cursor: pointer;
+}
+a.xee-views-link.x-engagement-button { width: 100%; }
+a.xee-views-link:hover { color: rgb(29, 155, 240); text-decoration: none; }
+.xee-views-link .x-engagement-pill { display: inline-flex; align-items: center; justify-content: center; gap: 0; width: 100%; }
+.xee-views-link [data-xee-action-label] { font-variant-numeric: tabular-nums; }
+a.xee-views-link:not(.x-engagement-button) {
   justify-content: center;
   gap: 6px;
   min-width: 54px;
@@ -83,8 +103,49 @@ a.xee-views-link:not(.x-engagement-button) {
   color: #747b82;
   font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
-a.xee-views-link:hover { color: #1d9bf0; }
-.xee-views-link [data-xee-action-label] { font-variant-numeric: tabular-nums; }
+a.xee-views-link:focus-visible { outline: 2px solid #8b72e8; outline-offset: 2px; }
+
+/* AI generation belongs inside the reply composer, before Send—not in the Like row. */
+.xee-ai-actions-host {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 8px !important;
+}
+button.xee-ai-composer-button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-self: center;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  height: 40px;
+  margin: 0 8px 0 0;
+  padding: 0 16px;
+  border: 1px solid rgba(207, 217, 222, .92);
+  border-radius: 9999px;
+  color: rgb(15, 20, 25);
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(15, 20, 25, .06);
+  cursor: pointer;
+  transition: background .12s ease, border-color .12s ease, box-shadow .12s ease;
+}
+button.xee-ai-composer-button:hover:not(:disabled) {
+  border-color: rgba(83, 100, 113, .35);
+  background: rgb(247, 249, 249);
+  box-shadow: 0 1px 3px rgba(15, 20, 25, .1);
+}
+button.xee-ai-composer-button:disabled { opacity: .62; cursor: wait; }
+.xee-ai-spark { color: rgb(29, 155, 240); font-size: 12px; line-height: 1; }
+.xee-ai-composer-button--loading .xee-ai-spark { animation: xee-ai-pulse .9s ease-in-out infinite alternate; }
+@keyframes xee-ai-pulse { from { opacity: .45; transform: scale(.92); } to { opacity: 1; transform: scale(1); } }
+.xee-ai-composer-button--mobile-top { height: 36px; margin: 0 6px 0 0; padding: 0 12px; border-color: rgba(29, 155, 240, .28); }
 
 .xee-ai-panel {
   position: fixed !important;

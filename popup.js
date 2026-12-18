@@ -26,8 +26,19 @@ const DEFAULTS = {
   chineseOnly: true,
   replyDelayMinMs: 25000,
   replyDelayMaxMs: 70000,
+  afterReplyLikeWaitMinMs: 2000,
+  afterReplyLikeWaitMaxMs: 5000,
+  afterLikeExitWaitMinMs: 3000,
+  afterLikeExitWaitMaxMs: 8000,
   enterPostWaitMinMs: 8000,
   enterPostWaitMaxMs: 13000,
+  humanizeAutomation: true,
+  humanActionEveryMin: 3,
+  humanActionEveryMax: 6,
+  humanPauseMinMs: 8000,
+  humanPauseMaxMs: 18000,
+  humanIdleMinMs: 300000,
+  humanIdleMaxMs: 600000,
   followIntervalMinMs: 2000,
   followIntervalMaxMs: 5000,
   ownHandles: '',
@@ -91,7 +102,8 @@ function fillForm() {
   setValue('ai-base-url', settings.aiBaseUrl);
   setValue('ollama-url', settings.aiOllamaUrl);
   setValue('ollama-model', settings.aiOllamaModel);
-  setValue('ai-key', '');
+  // The password input masks the saved key as dots; the raw value stays in the extension popup only.
+  setValue('ai-key', settings.aiApiKey || '');
   setValue('system-prompt', settings.aiSysPrompt);
   setValue('temporary-chat', settings.aiTemporaryChat);
   setValue('auto-like', settings.autoLike);
@@ -105,6 +117,17 @@ function fillForm() {
   setValue('enter-max', Math.round(Number(settings.enterPostWaitMaxMs) / 1000));
   setValue('reply-min', Math.round(Number(settings.replyDelayMinMs) / 1000));
   setValue('reply-max', Math.round(Number(settings.replyDelayMaxMs) / 1000));
+  setValue('after-reply-like-min', Math.round(Number(settings.afterReplyLikeWaitMinMs) / 1000));
+  setValue('after-reply-like-max', Math.round(Number(settings.afterReplyLikeWaitMaxMs) / 1000));
+  setValue('after-like-exit-min', Math.round(Number(settings.afterLikeExitWaitMinMs) / 1000));
+  setValue('after-like-exit-max', Math.round(Number(settings.afterLikeExitWaitMaxMs) / 1000));
+  setValue('humanize-actions', settings.humanizeAutomation !== false);
+  setValue('human-action-min', settings.humanActionEveryMin);
+  setValue('human-action-max', settings.humanActionEveryMax);
+  setValue('human-pause-min', Math.round(Number(settings.humanPauseMinMs) / 1000));
+  setValue('human-pause-max', Math.round(Number(settings.humanPauseMaxMs) / 1000));
+  setValue('human-idle-min', Math.round(Number(settings.humanIdleMinMs) / 60000));
+  setValue('human-idle-max', Math.round(Number(settings.humanIdleMaxMs) / 60000));
   setValue('auto-follow', settings.autoFollow);
   setValue('follow-target', settings.followTarget);
   setValue('trending-threshold', settings.trending);
@@ -112,7 +135,7 @@ function fillForm() {
   setValue('badge-style', settings.badgeStyle);
   setValue('show-bookmarks', settings.showBookmarkCount);
   $('key-state').textContent = settings.aiApiKey
-    ? '已配置 Key；留空会保留现有 Key，输入新值可替换。'
+    ? '已配置 Key（已用圆点隐藏）；输入新值可替换，点「清除」可删除。'
     : '未配置。Grok、Ollama 和 Pollinations 不需要此 Key。';
   $('quick-auto-like').checked = Boolean(settings.autoLike);
   $('quick-auto-draft').checked = Boolean(settings.autoReplyDraft);
@@ -167,6 +190,10 @@ $('clear-key').addEventListener('click', () => {
   pendingClearKey = true;
   $('ai-key').value = '';
   $('key-state').textContent = '保存时会删除已保存的 API Key。';
+});
+$('ai-key').addEventListener('focus', () => {
+  const input = $('ai-key');
+  if (settings.aiApiKey && input.value === settings.aiApiKey) input.select();
 });
 $('ai-key').addEventListener('input', () => {
   if ($('ai-key').value.trim()) pendingClearKey = false;
@@ -235,8 +262,10 @@ $('save-ai').addEventListener('click', async () => {
   button.disabled = true;
   try {
     await savePatch(buildAiPatch());
-    $('ai-key').value = '';
-    $('key-state').textContent = settings.aiApiKey ? '已配置 Key；留空会保留现有 Key，输入新值可替换。' : '未配置。Grok、Ollama 和 Pollinations 不需要此 Key。';
+    $('ai-key').value = settings.aiApiKey || '';
+    $('key-state').textContent = settings.aiApiKey
+      ? '已配置 Key（已用圆点隐藏）；输入新值可替换，点「清除」可删除。'
+      : '未配置。Grok、Ollama 和 Pollinations 不需要此 Key。';
   } catch (e) { showResult(e.message || '保存失败', 'error'); }
   finally { button.disabled = false; }
 });
@@ -270,7 +299,18 @@ function buildAutomationPatch() {
     const value = Number($(id).value);
     return Number.isFinite(value) && value > 0 ? value : fallback;
   };
-  const seconds = (id, fallback) => Math.max(0, Number($(id).value) || fallback / 1000) * 1000;
+  const seconds = (id, fallback) => {
+    const raw = $(id).value.trim();
+    if (!raw) return fallback;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 0 ? value * 1000 : fallback;
+  };
+  const minutes = (id, fallback) => {
+    const raw = $(id).value.trim();
+    if (!raw) return fallback;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 0 ? value * 60000 : fallback;
+  };
   return {
     autoLike: $('auto-like').checked,
     autoReplyDraft: $('auto-draft').checked,
@@ -283,8 +323,28 @@ function buildAutomationPatch() {
     enterPostWaitMaxMs: seconds('enter-max', 13000),
     replyDelayMinMs: seconds('reply-min', 25000),
     replyDelayMaxMs: seconds('reply-max', 70000),
+    afterReplyLikeWaitMinMs: seconds('after-reply-like-min', 2000),
+    afterReplyLikeWaitMaxMs: seconds('after-reply-like-max', 5000),
+    afterLikeExitWaitMinMs: seconds('after-like-exit-min', 3000),
+    afterLikeExitWaitMaxMs: seconds('after-like-exit-max', 8000),
+    humanizeAutomation: $('humanize-actions').checked,
+    humanActionEveryMin: Math.max(1, Math.min(50, number('human-action-min', 3))),
+    humanActionEveryMax: Math.max(1, Math.min(50, number('human-action-max', 6))),
+    humanPauseMinMs: seconds('human-pause-min', 8000),
+    humanPauseMaxMs: seconds('human-pause-max', 18000),
+    humanIdleMinMs: Math.max(60000, minutes('human-idle-min', 300000)),
+    humanIdleMaxMs: Math.max(60000, minutes('human-idle-max', 600000)),
     autoFollow: $('auto-follow').checked,
     followTarget: $('follow-target').value.trim(),
+  };
+}
+
+function buildBadgePatch() {
+  const number = (id, fallback) => {
+    const value = Number($(id).value);
+    return Number.isFinite(value) && value > 0 ? value : fallback;
+  };
+  return {
     trending: Math.max(1, number('trending-threshold', 1000)),
     viral: Math.max(1, number('viral-threshold', 10000)),
     badgeStyle: $('badge-style').value,
@@ -307,6 +367,14 @@ $('save-automation').addEventListener('click', async () => {
     $('quick-auto-draft').checked = Boolean(next.autoReplyDraft);
     $('full-auto-warning').hidden = !next.autoReplyFull;
   } catch (e) { showResult(e.message || '保存失败', 'error'); }
+  finally { button.disabled = false; }
+});
+
+$('save-badges').addEventListener('click', async () => {
+  const button = $('save-badges');
+  button.disabled = true;
+  try { await savePatch(buildBadgePatch()); }
+  catch (e) { showResult(e.message || '保存失败', 'error'); }
   finally { button.disabled = false; }
 });
 

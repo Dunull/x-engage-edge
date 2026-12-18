@@ -18,6 +18,7 @@
       <button class="tab is-active" data-tab="overview">概览</button>
       <button class="tab" data-tab="ai">AI 设置</button>
       <button class="tab" data-tab="automation">自动化</button>
+      <button class="tab" data-tab="badges">热度徽章</button>
     </nav>
 
     <section class="tab-panel is-active" id="tab-overview">
@@ -73,11 +74,11 @@
     </section>
 
     <section class="tab-panel" id="tab-automation">
-      <div class="section-heading"><div><span class="eyebrow">ACTIONS & LIMITS</span><h2>自动化与热度</h2></div></div>
+      <div class="section-heading"><div><span class="eyebrow">ACTIONS & LIMITS</span><h2>自动化互动</h2></div></div>
       <div class="settings-card">
-        <div class="control-row"><div><strong>自动点赞</strong><small>可用 Alt + Shift + L 切换</small></div><label class="switch"><input id="auto-like" type="checkbox"><span></span></label></div>
+        <div class="control-row"><div><strong>全自动点赞</strong><small>可用 Alt + Shift + L 切换</small></div><label class="switch"><input id="auto-like" type="checkbox"><span></span></label></div>
         <div class="control-row"><div><strong>自动生成回复草稿</strong><small>不点击发送；可用 Alt + Shift + R 切换</small></div><label class="switch"><input id="auto-draft" type="checkbox"><span></span></label></div>
-        <div class="control-row high-risk"><div><strong>自动发送回复</strong><small>开启后会自动发布第一条 AI 候选，请谨慎使用</small></div><label class="switch"><input id="auto-full" type="checkbox"><span></span></label></div>
+        <div class="control-row high-risk"><div><strong>全自动回复（自动发送）</strong><small>开启后会发布第一条 AI 候选，请谨慎使用</small></div><label class="switch"><input id="auto-full" type="checkbox"><span></span></label></div>
         <div class="control-row"><div><strong>仅处理中文帖子</strong><small>未检测到中文字符时跳过自动回复</small></div><label class="switch"><input id="chinese-only" type="checkbox"><span></span></label></div>
       </div>
       <div class="settings-card">
@@ -98,11 +99,40 @@
         </div>
       </div>
       <div class="settings-card">
+        <span class="card-title">回复后的随机延迟（秒）</span>
+        <div class="field-grid four-fields">
+          <label class="field"><span>回复后点赞 最短</span><input id="after-reply-like-min" type="number" min="0" max="3600"></label>
+          <label class="field"><span>最长</span><input id="after-reply-like-max" type="number" min="0" max="3600"></label>
+          <label class="field"><span>点赞后继续 最短</span><input id="after-like-exit-min" type="number" min="0" max="3600"></label>
+          <label class="field"><span>最长</span><input id="after-like-exit-max" type="number" min="0" max="3600"></label>
+        </div>
+        <small>全自动回复完成后按随机范围点赞主帖，再等待后继续浏览；关闭全自动点赞时会跳过回复后的点赞。</small>
+      </div>
+      <div class="settings-card">
+        <div class="control-row"><div><strong>随机模拟真人节奏</strong><small>按操作次数或空闲间隔，随机暂停并滚动浏览</small></div><label class="switch"><input id="humanize-actions" type="checkbox"><span></span></label></div>
+        <div class="field-grid four-fields">
+          <label class="field"><span>操作次数 最少</span><input id="human-action-min" type="number" min="1" max="50"></label>
+          <label class="field"><span>最多</span><input id="human-action-max" type="number" min="1" max="50"></label>
+          <label class="field"><span>暂停秒数 最少</span><input id="human-pause-min" type="number" min="0" max="3600"></label>
+          <label class="field"><span>最多</span><input id="human-pause-max" type="number" min="0" max="3600"></label>
+        </div>
+        <div class="field-grid">
+          <label class="field"><span>空闲间隔 最短（分钟）</span><input id="human-idle-min" type="number" min="1" max="1440"></label>
+          <label class="field"><span>最长</span><input id="human-idle-max" type="number" min="1" max="1440"></label>
+        </div>
+      </div>
+      <div class="settings-card">
         <div class="control-row"><div><strong>自动关注指定用户</strong><small>只会关注列表中完全匹配的用户名</small></div><label class="switch"><input id="auto-follow" type="checkbox"><span></span></label></div>
         <label class="field"><span>关注用户名（逗号分隔）</span><input id="follow-target" type="text" placeholder="例如：example, another_user"></label>
       </div>
+      <button class="button button-primary full-width" id="save-automation">保存自动化设置</button>
+      <p class="safety-note">自动化默认关闭。全自动点赞、随机延迟、真人节奏和自动发送均可分别配置；建议先用草稿模式验证。</p>
+    </section>
+
+    <section class="tab-panel" id="tab-badges">
+      <div class="section-heading"><div><span class="eyebrow">TIMELINE DISPLAY</span><h2>热度徽章设置</h2></div></div>
       <div class="settings-card">
-        <span class="card-title">热度徽章</span>
+        <p class="fine-print">按每小时浏览速度显示热度等级；样式与 X Viral Monitor 的徽章保持一致。</p>
         <div class="field-grid">
           <label class="field"><span>上升阈值（浏览/小时）</span><input id="trending-threshold" type="number" min="1" step="100"></label>
           <label class="field"><span>爆热阈值（浏览/小时）</span><input id="viral-threshold" type="number" min="1" step="100"></label>
@@ -110,8 +140,7 @@
         <label class="field"><span>徽章样式</span><select id="badge-style"><option value="pill-solid">彩色胶囊</option><option value="inline-classic">简洁文字</option><option value="pill-icon">紧凑胶囊</option></select></label>
         <label class="check-row"><input id="show-bookmarks" type="checkbox"><span>在热度提示中包含书签数</span></label>
       </div>
-      <button class="button button-primary full-width" id="save-automation">保存自动化设置</button>
-      <p class="safety-note">自动化默认关闭。完整自动发送将按照设定的延迟和每日上限执行；建议先用草稿模式验证。</p>
+      <button class="button button-primary full-width" id="save-badges">保存徽章设置</button>
     </section>
 
     <footer class="app-footer"><span>X Engage Edge <b>v1.0.0</b></span><button id="view-logs" class="text-button">查看运行日志</button></footer>
