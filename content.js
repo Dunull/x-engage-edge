@@ -10,7 +10,6 @@
     viral: 10000,
     lowVelocityThreshold: 20,
     badgeStyle: 'pill-solid',
-    showBookmarkCount: true,
     aiProvider: 'x-grok',
     aiModel: 'grok-3-latest',
     aiBaseUrl: 'https://api.openai.com/v1',
@@ -45,6 +44,7 @@
     humanIdleMaxMs: 600000,
     followIntervalMs: 60000,
     ownHandles: '',
+    blockedUserIds: '',
     followTarget: '',
     autoFollow: false,
     leaderboardEnabled: true,
@@ -64,7 +64,7 @@
   const pendingRequests = new Map();
   const doneCache = new Map();
   let requestSeq = 0;
-  let dailyStatus = { replyCount: 0, draftCount: 0, likeCount: 0, followCooldownUntil: 0 };
+  let dailyStatus = { replyCount: 0, draftCount: 0, likeCount: 0, followCount: 0, followCooldownUntil: 0 };
   let followCooldownUntil = 0;
   let followCooldownStatusCheckedAt = 0;
   let activeFollowRateContext = null;
@@ -89,6 +89,7 @@
   const visibleFollowRetryAt = new Map();
   const visibleFollowProcessed = new Set();
   const fullReplySkipped = new Set();
+  const blockedAutomationSkipLogged = new Set();
   let activeFullAutoReplyId = '';
 
   function bridgeSend(type, payload = {}) {
@@ -117,9 +118,11 @@
       autoReplyFull: status?.autoReplyFull === true,
       autoFollowFull: status?.autoFollowFull === true,
     };
+    if (previous.autoReplyFull !== pageAutomation.autoReplyFull
+      || previous.autoFollowFull !== pageAutomation.autoFollowFull) startAutomationLoop();
     if (previous.autoReplyFull && !pageAutomation.autoReplyFull) {
       const flow = readFullReplyFlow();
-      if (flow && ['opening', 'collecting', 'preparing-reply'].includes(flow.phase)) {
+      if (flow && ['opening', 'collecting', 'preparing-reply', 'drafting', 'drafted'].includes(flow.phase)) {
         flow.phase = 'manual-review';
         flow.lastError = '已在当前页面停止全自动回复';
         saveFullReplyFlow(flow);
@@ -149,7 +152,9 @@
     const message = event.data;
     if (!message || typeof message.type !== 'string') return;
     if (message.type === 'XEE_SETTINGS') {
+      const previousBlockedUserIds = String(settings.blockedUserIds || '');
       settings = { ...SETTINGS_DEFAULTS, ...(message.settings || {}) };
+      if (previousBlockedUserIds !== String(settings.blockedUserIds || '')) blockedAutomationSkipLogged.clear();
       applyContentTheme(settings.themeMode || 'system');
       applyContentFontScale(settings.uiFontScale);
       scheduleRender();
@@ -304,6 +309,7 @@
       views: data.views === null || data.views === undefined ? old.views ?? null : data.views,
       createdAt: data.createdAt || old.createdAt || '',
       text: data.text || old.text || '',
+      userId: String(data.userId || old.userId || ''),
       replyToTweetId: String(data.replyToTweetId || old.replyToTweetId || ''),
       replyToScreenName: String(data.replyToScreenName || old.replyToScreenName || ''),
       conversationId: String(data.conversationId || old.conversationId || ''),
@@ -313,7 +319,7 @@
       bookmarks: data.bookmarks ?? old.bookmarks ?? 0,
     };
     const changed = !tweetDataStore.has(id)
-      || ['views', 'createdAt', 'likes', 'retweets', 'replies', 'bookmarks', 'text', 'screenName', 'replyToTweetId', 'replyToScreenName', 'conversationId']
+      || ['views', 'createdAt', 'likes', 'retweets', 'replies', 'bookmarks', 'text', 'screenName', 'userId', 'replyToTweetId', 'replyToScreenName', 'conversationId']
         .some((key) => next[key] !== old[key]);
     if (!changed) return false;
     tweetDataStore.set(id, next);
@@ -368,6 +374,7 @@
     return {
       id,
       screenName: core?.legacy?.screen_name || core?.core?.screen_name || '',
+      userId: String(core?.rest_id || core?.legacy?.id_str || core?.id_str || legacy.user_id_str || legacy.user_id || tweet.user_id_str || tweet.user_id || ''),
       replyToTweetId: String(legacy.in_reply_to_status_id_str || legacy.in_reply_to_status_id || tweet.in_reply_to_status_id_str || ''),
       replyToScreenName: String(legacy.in_reply_to_screen_name || tweet.in_reply_to_screen_name || ''),
       conversationId: String(legacy.conversation_id_str || legacy.conversation_id || tweet.conversation_id_str || tweet.conversation_id || ''),
@@ -756,9 +763,11 @@
       ?? (hasGroupViewLabel ? groupViews : null);
     const statusHref = ownNodes(article, `a[href*="/status/${id}"]`)
       .find((link) => !link.hasAttribute('data-xee-views-link'))?.getAttribute('href') || '';
+    const userId = String(article.getAttribute('data-user-id') || own('[data-user-id]')?.getAttribute('data-user-id') || '');
     const dom = {
       id: String(id),
       screenName: statusHref.match(/\/([^/]+)\/status\//)?.[1] || '',
+      userId,
       views: viewCount,
       likes: readButtonCount('button[data-testid="like"], button[data-testid="unlike"], [data-engagement-action="like"] button'),
       retweets: readButtonCount('button[data-testid="retweet"], button[data-testid="unretweet"], [data-engagement-action="retweet"] button'),
@@ -768,7 +777,7 @@
       createdAt,
       text: textEl?.textContent?.trim() || '',
     };
-    if (dom.views !== null || !cached) storeTweetData(dom);
+    if (dom.views !== null || !cached || (dom.userId && dom.userId !== cached.userId)) storeTweetData(dom);
     return tweetDataStore.get(String(id)) || dom;
   }
 
@@ -837,7 +846,6 @@
     }
     badge.className = 'xee-heat-badge';
     badge.dataset.style = settings.badgeStyle || 'pill-solid';
-    if (settings.showBookmarkCount === false) badge.classList.add('xee-hide-bookmarks');
 
     const heat = computeHeat(data);
     if (!heat) {
@@ -853,7 +861,7 @@
       badge.dataset.prefix = tier.icon;
       badge.dataset.velocity = formatCount(heat.velocity);
       badge.textContent = '';
-      badge.title = `${tier.label} · ${formatCount(data.views)} 次浏览 · ${formatCount(heat.velocity)} 次浏览/小时 · 热度指数 ${heat.score}/100${settings.showBookmarkCount === false ? '' : ` · ${formatCount(data.bookmarks || 0)} 书签`}`;
+      badge.title = `${tier.label} · ${formatCount(data.views)} 次浏览 · ${formatCount(heat.velocity)} 次浏览/小时 · 热度指数 ${heat.score}/100 · ${formatCount(data.bookmarks || 0)} 书签`;
     }
     return badge;
   }
@@ -1024,6 +1032,7 @@
   let lastReplyClickAt = 0;
   let composerAiScheduled = false;
   const composerDraftStates = new WeakMap();
+  const autoDraftReplyTracks = new WeakMap();
   const activeDraftGenerations = new Map();
   const composerLikeStates = new WeakMap();
 
@@ -1060,7 +1069,8 @@
         .map((link) => link.getAttribute('href')?.match(/\/status\/(\d+)(?:[/?#]|$)/)?.[1] || '');
       if (dialogStatusIds.includes(articleId) || article.closest('[role="dialog"]') === dialog) return true;
       const dialogLabel = `${dialog.getAttribute('aria-label') || ''} ${dialog.getAttribute('data-testid') || ''}`;
-      return Boolean(recentReplyTarget && /reply|回复|回应|回答/i.test(dialogLabel));
+      const containsReplyForm = Array.from(dialog.querySelectorAll('form')).some((form) => form.contains(editor));
+      return Boolean(recentReplyTarget && (containsReplyForm || /reply|回复|回应|回答/i.test(dialogLabel)));
     }
 
     const statusId = location.pathname.match(/\/status\/(\d+)/)?.[1] || '';
@@ -1122,6 +1132,67 @@
     return button;
   }
 
+  function findModalReplySubmitButton(editor) {
+    const form = editor.closest('form');
+    if (!form) return null;
+    // Prefer stable button semantics; scope every fallback to the editor's
+    // form, never to X's generated modal/scroller IDs.
+    const visibleButtons = (root) => Array.from(root.querySelectorAll('button, [role="button"]'))
+      .filter((button) => button.getClientRects().length > 0 && !button.matches('[data-xee-ai-button]'));
+    const buttons = visibleButtons(form);
+    const isReplyAction = (button) => {
+      const labels = [button.getAttribute('aria-label'), button.getAttribute('data-testid'), button.textContent]
+        .map((value) => String(value || '').replace(/\s+/g, ' ').trim());
+      return labels.some((label) => /^(?:(?:reply|post|tweet)(?:\s+(?:reply|to\b.*))?|send(?:\s+reply)?|回复|回覆|发布|發佈|发帖|發帖|回应|回應)$/i.test(label));
+    };
+    const semantic = buttons.find(isReplyAction);
+    if (semantic) return semantic;
+    const nativeSubmit = buttons.find((button) => button.matches('button[type="submit"], [role="button"][type="submit"]'));
+    if (nativeSubmit) return nativeSubmit;
+    const primary = buttons.filter((button) => button.getAttribute('data-slot') === 'xds-button'
+      && (button.classList.contains('bg-btn-primary') || /(?:^|\s)(?:btn-)?primary(?:\s|$)/i.test(String(button.className || ''))));
+    if (primary.length) return primary[primary.length - 1];
+
+    // Some X modal variants expose an unlabeled Reply button only through the
+    // composer footer layout. Treat the utility classes as a hint, not the only
+    // way to locate the control.
+    const actionRows = Array.from(form.querySelectorAll('div')).filter((row) => (
+      !row.contains(editor)
+      && row.classList.contains('flex')
+      && row.classList.contains('items-center')
+      && row.classList.contains('justify-between')
+      && visibleButtons(row).length > 0
+    ));
+    for (let index = actionRows.length - 1; index >= 0; index -= 1) {
+      const row = actionRows[index];
+      const actionGroups = Array.from(row.querySelectorAll('div')).filter((group) => (
+        !group.contains(editor)
+        && ['relative', 'flex', 'shrink-0', 'items-center', 'gap-3'].every((name) => group.classList.contains(name))
+        && visibleButtons(group).length > 0
+      ));
+      for (let groupIndex = actionGroups.length - 1; groupIndex >= 0; groupIndex -= 1) {
+        const groupedButtons = visibleButtons(actionGroups[groupIndex]);
+        if (groupedButtons.length) return groupedButtons[groupedButtons.length - 1];
+      }
+      const rowButtons = visibleButtons(row);
+      if (rowButtons.length) return rowButtons[rowButtons.length - 1];
+    }
+
+    // Last-resort geometry handles X class-name changes while avoiding the
+    // compact toolbar buttons above the editor.
+    const formRect = form.getBoundingClientRect?.();
+    const editorRect = editor.getBoundingClientRect?.();
+    if (formRect && editorRect) {
+      const footerCandidates = buttons.map((button) => ({ button, rect: button.getBoundingClientRect?.() }))
+        .filter(({ rect }) => rect && rect.width >= 44 && rect.height >= 28
+          && rect.top >= editorRect.top - 12
+          && rect.bottom >= formRect.bottom - 180);
+      footerCandidates.sort((a, b) => b.rect.bottom - a.rect.bottom || b.rect.right - a.rect.right);
+      if (footerCandidates.length) return footerCandidates[0].button;
+    }
+    return null;
+  }
+
   function findComposerSubmitButton(composerRoot, editor) {
     // Avoid generated IDs: bind the send control to the editor's stable
     // composer/form boundary and only fall back within the same dialog.
@@ -1159,6 +1230,7 @@
       .filter((button) => button.getClientRects().length > 0 && sharesComposerBoundary(button));
     return fallback.find((button) => button.matches(REPLY_SUBMIT_SELECTOR))
       || fallback.find(isSemanticSubmit)
+      || findModalReplySubmitButton(editor)
       || null;
   }
 
@@ -1177,15 +1249,28 @@
   }
 
   function findAiActionsHost(editor, composerRoot, submitButton) {
-    const candidates = [submitButton.parentElement];
+    const ancestors = [];
     let node = submitButton.parentElement;
     for (let depth = 0; node && node !== composerRoot && depth < 8; depth += 1, node = node.parentElement) {
-      if (node.querySelector?.(REPLY_SUBMIT_SELECTOR)) candidates.push(node);
+      if (node instanceof HTMLElement && !node.contains(editor)) ancestors.push(node);
     }
+    const validHost = (host) => host instanceof HTMLElement
+      && host.contains(submitButton) && !host.contains(editor) && Boolean(childInHost(host, submitButton));
+    const isActionRow = (host) => {
+      let display = '';
+      try { display = window.getComputedStyle?.(host)?.display || ''; } catch (_) {}
+      return host.getAttribute('role') === 'group'
+        || host.classList.contains('flex')
+        || host.classList.contains('inline-flex')
+        || display === 'flex'
+        || display === 'inline-flex';
+    };
+    const rowHost = ancestors.find((host) => validHost(host) && isActionRow(host));
+    if (rowHost) return rowHost;
+
     const toolbar = composerRoot.querySelector?.('[data-testid="toolBar"], [role="group"]');
-    candidates.push(toolbar?.parentElement, toolbar);
-    return candidates.find((host) => host instanceof HTMLElement
-      && host.contains(submitButton) && !host.contains(editor)) || null;
+    return [submitButton.parentElement, toolbar?.parentElement, toolbar, ...ancestors]
+      .find(validHost) || null;
   }
 
   function childInHost(host, node) {
@@ -1258,10 +1343,7 @@
       composerAiScheduled = false;
       for (const editor of document.querySelectorAll(REPLY_EDITOR_SELECTOR)) {
         if (!editorVisible(editor)) continue;
-        const directArticle = editor.closest('article[data-testid="tweet"], article');
-        const article = directArticle && getTweetId(directArticle)
-          ? directArticle
-          : topLevelArticles().find((candidate) => replyComposerBelongsTo(candidate, editor));
+        const article = findReplyArticleForEditor(editor);
         if (article) {
           injectAiButton(article);
           handleReplyComposerOpened(article, editor);
@@ -2132,6 +2214,10 @@
     const tweetId = getTweetId(article);
     if (!tweetId || !editor?.isConnected || !editorVisible(editor) || isOwnPost(article)) return false;
     if (automatic && !settings.autoReplyDraft && !pageAutomation.autoReplyFull) return false;
+    if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) {
+      composerDraftStates.set(editor, { tweetId, status: 'skipped' });
+      return false;
+    }
     if (automatic && doneCache.get(`${tweetId}:draft`)) return true;
     if (automatic && settings.chineseOnly && !isChinesePost(article)) return false;
 
@@ -2167,6 +2253,8 @@
     const state = {
       tweetId,
       status: 'generating',
+      automatic: Boolean(automatic),
+      countForAutomation: Boolean(countForAutomation),
       attempt: Math.max(Number(retryAttempt) || 0, previousState?.tweetId === tweetId ? Number(previousState.attempt) || 0 : 0) + 1,
       activeEditors: new Set(),
       loadingLabels: new Map(),
@@ -2190,6 +2278,10 @@
     try {
       const comments = await waitForRelevantComments(article, tweetId, 12000);
       if (!comments.length) throw new Error('等待评论区加载超时；自动草稿未请求 AI。');
+      if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) {
+        state.status = 'interrupted';
+        return false;
+      }
       if (activeDraftGenerations.get(tweetId) !== state
         || (automatic && !settings.autoReplyDraft && !pageAutomation.autoReplyFull)) {
         state.status = 'interrupted';
@@ -2216,6 +2308,10 @@
       const candidates = await generateCandidates(article, selectedTemplate(), 1, { postTextOverride: context });
       const candidate = String(candidates?.[0] || '').trim();
       if (!candidate) throw new Error('AI 没有返回可用的回复草稿。');
+      if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) {
+        state.status = 'interrupted';
+        return false;
+      }
       if (activeDraftGenerations.get(tweetId) !== state
         || (automatic && !settings.autoReplyDraft && !pageAutomation.autoReplyFull)) {
         state.status = 'interrupted';
@@ -2235,6 +2331,10 @@
         }
         latestEditor = liveEditor;
       }
+      if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) {
+        state.status = 'interrupted';
+        return false;
+      }
       const insertedEditor = await insertReplyTextReliably(article, candidate, liveEditor, { preserveNonEmpty: true });
       if (!insertedEditor || !replyEditorContains(insertedEditor, candidate)) {
         throw new Error('回复框没有接收 AI 草稿，请手动使用 AI 按钮重试。');
@@ -2245,6 +2345,17 @@
           return false;
         }
         latestEditor = insertedEditor;
+      }
+      if (automatic && countForAutomation) {
+        const composerRoot = findReplyComposerRoot(insertedEditor);
+        const track = {
+          tweetId: String(tweetId),
+          editor: insertedEditor,
+          pending: false,
+          counted: false,
+        };
+        autoDraftReplyTracks.set(insertedEditor, track);
+        if (composerRoot) autoDraftReplyTracks.set(composerRoot, track);
       }
       for (const [target, previous] of loadingLabels) restoreDraftLoadingLabel(target, previous);
       state.status = 'done';
@@ -2303,6 +2414,97 @@
     }
   }
 
+  function findReplyArticleForEditor(editor) {
+    const dialog = editor.closest('[role="dialog"]');
+    const recentTarget = lastReplyTargetArticle?.isConnected
+      && lastReplyTargetId
+      && Date.now() - lastReplyClickAt < 30000;
+    if (dialog && recentTarget) {
+      const dialogTarget = Array.from(dialog.querySelectorAll('article[data-testid="tweet"], article'))
+        .find((candidate) => String(getTweetId(candidate)) === String(lastReplyTargetId));
+      if (dialogTarget) return dialogTarget;
+      // Reply dialogs can omit the clicked reply from their DOM and retain only
+      // the composer. The trusted reply-button click still identifies the exact
+      // post or comment being answered.
+      const hasComposerForm = Array.from(dialog.querySelectorAll('form')).some((form) => form.contains(editor));
+      if (hasComposerForm) return lastReplyTargetArticle;
+    }
+
+    const directArticle = editor.closest('article[data-testid="tweet"], article');
+    if (directArticle && getTweetId(directArticle)) return directArticle;
+    return topLevelArticles().find((candidate) => replyComposerBelongsTo(candidate, editor)) || null;
+  }
+
+  function noteManualAutoDraftReplySubmit(editor, article) {
+    if (!editor?.isConnected) return;
+    const composerRoot = findReplyComposerRoot(editor);
+    const track = autoDraftReplyTracks.get(editor)
+      || (composerRoot ? autoDraftReplyTracks.get(composerRoot) : null);
+    const tweetId = String(track?.tweetId || '');
+    if (!tweetId || !track || track.pending || track.counted || activeFullAutoReplyId === tweetId) return;
+    if (article?.isConnected && String(getTweetId(article)) !== tweetId) return;
+    if (!article?.isConnected && track.editor !== editor) return;
+    const replyText = replyEditorText(editor);
+    if (!replyText) return;
+
+    const submittedAt = Date.now();
+    const previousReplyIds = findPublishedOwnReplyIds(tweetId, replyText);
+    track.pending = true;
+    void waitForAutoReplySent(tweetId, replyText, previousReplyIds, submittedAt).then(async (sent) => {
+      if (!sent) {
+        track.pending = false;
+        return;
+      }
+      const result = await bumpDaily('reply', tweetId);
+      if (!result?.ok) throw new Error(result?.error || '每日回复统计更新失败。');
+      track.pending = false;
+      track.counted = true;
+      bridgeSend('XEE_LOG', { line: `已确认手动发送自动生成的回复草稿；今日回复计数 +1（帖子 ${tweetId}）。` });
+    }).catch((error) => {
+      track.pending = false;
+      bridgeSend('XEE_LOG', { line: `手动回复已提交，但未能更新今日回复计数：${error.message || String(error)}` });
+    });
+  }
+
+  function captureManualAutoDraftReplyClick(event) {
+    if (event.isTrusted === false) return;
+    const clickedButton = event.target.closest?.('button, [role="button"]');
+    if (!clickedButton) return;
+    for (const editor of document.querySelectorAll(REPLY_EDITOR_SELECTOR)) {
+      if (!editorVisible(editor)) continue;
+      const composerRoot = findReplyComposerRoot(editor);
+      const submitButton = composerRoot && findComposerSubmitButton(composerRoot, editor);
+      if (!submitButton || (submitButton !== clickedButton && !submitButton.contains(clickedButton))) continue;
+      noteManualAutoDraftReplySubmit(editor, findReplyArticleForEditor(editor));
+      return;
+    }
+  }
+
+  function captureManualAutoDraftReplyFormSubmit(event) {
+    if (event.isTrusted === false) return;
+    const form = event.target;
+    if (!form?.matches?.('form')) return;
+    for (const editor of form.querySelectorAll(REPLY_EDITOR_SELECTOR)) {
+      if (!editorVisible(editor)) continue;
+      const composerRoot = findReplyComposerRoot(editor);
+      const submitButton = composerRoot && findComposerSubmitButton(composerRoot, editor);
+      if (!submitButton || !form.contains(submitButton)) continue;
+      noteManualAutoDraftReplySubmit(editor, findReplyArticleForEditor(editor));
+      return;
+    }
+  }
+
+  function captureManualAutoDraftReplyShortcut(event) {
+    if (event.isTrusted === false || event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+    const editor = event.target.closest?.(REPLY_EDITOR_SELECTOR);
+    if (!editor || !editorVisible(editor)) return;
+    noteManualAutoDraftReplySubmit(editor, findReplyArticleForEditor(editor));
+  }
+
+  document.addEventListener('click', captureManualAutoDraftReplyClick, true);
+  document.addEventListener('submit', captureManualAutoDraftReplyFormSubmit, true);
+  document.addEventListener('keydown', captureManualAutoDraftReplyShortcut, true);
+
   document.addEventListener('click', (event) => {
     const button = event.target.closest?.('[data-xee-ai-button]');
     if (!button) return;
@@ -2345,7 +2547,7 @@
     return jitterDelay(randomBetween(min, max));
   }
 
-  async function recordAutomatedAction({ deferPause = false, flow = null } = {}) {
+  async function recordAutomatedAction({ deferPause = false, flow = null, skipPause = false } = {}) {
     if (settings.humanizeAutomation === false) {
       actionsSinceHumanPause = 0;
       nextHumanPauseAfter = 0;
@@ -2370,6 +2572,10 @@
     const minIdle = configuredTimeMs(settings.humanIdleMinMs, 300000);
     const maxIdle = configuredTimeMs(settings.humanIdleMaxMs, 600000);
     nextHumanIdleAt = Date.now() + randomDelayBetween(minIdle, maxIdle);
+    if (skipPause) {
+      bridgeSend('XEE_LOG', { line: `关注间隔短于真人暂停设置，已跳过本次额外 ${Math.round(pauseMs / 1000)} 秒暂停。` });
+      return;
+    }
     if (pauseMs > 0 && deferPause && flow) {
       flow.postReturnPauseMs = Math.max(Number(flow.postReturnPauseMs) || 0, pauseMs);
       saveFullReplyFlow(flow);
@@ -2465,6 +2671,41 @@
     return Boolean(handle && ownHandleSet().has(handle));
   }
 
+  function configuredBlockedUserIds() {
+    return new Set(String(settings.blockedUserIds || '').normalize('NFKC').split(/[,;\n]+/u)
+      .map((value) => value.trim())
+      .filter((value) => /^\d{1,30}$/.test(value)));
+  }
+
+  function blockedUserStatus(article) {
+    const rawBlockedIds = String(settings.blockedUserIds || '').normalize('NFKC').trim();
+    if (!rawBlockedIds) return 'clear';
+    const blockedIds = configuredBlockedUserIds();
+    if (!blockedIds.size) return 'invalid-list';
+    const tweetId = getTweetId(article);
+    const data = tweetId ? getTweetDataForArticle(article, tweetId) : null;
+    const userId = String(data?.userId || '').normalize('NFKC').trim();
+    if (!/^\d{1,30}$/.test(userId)) return 'unknown';
+    return blockedIds.has(userId) ? 'blocked' : 'clear';
+  }
+
+  function shouldSkipBlockedAutomation(article, action) {
+    const status = blockedUserStatus(article);
+    if (status === 'clear') return false;
+    const tweetId = getTweetId(article) || 'unknown';
+    const key = `${tweetId}:${status}:${action}`;
+    if (!blockedAutomationSkipLogged.has(key)) {
+      if (blockedAutomationSkipLogged.size >= 500) blockedAutomationSkipLogged.clear();
+      blockedAutomationSkipLogged.add(key);
+      const reason = status === 'blocked'
+        ? '作者用户 ID 命中屏蔽名单。'
+        : status === 'invalid-list'
+          ? '屏蔽名单中没有有效的数字用户 ID；为安全起见已跳过。'
+          : '尚未获取作者用户 ID，无法验证屏蔽名单。';
+      bridgeSend('XEE_LOG', { line: `${action}已跳过帖子 ${tweetId}：${reason}` });
+    }
+    return true;
+  }
 
   function isChinesePost(article) {
     return /[\u3400-\u9fff]/.test(getPostText(article));
@@ -2481,11 +2722,17 @@
   }
 
 
-  async function bumpDaily(kind, tweetId) {
-    const result = await requestBridge('XEE_BUMP_DAILY', { kind, tweetId }, 10000);
+  async function bumpDaily(kind, itemId) {
+    const payload = kind === 'follow' ? { kind, targetId: itemId } : { kind, tweetId: itemId };
+    const result = await requestBridge('XEE_BUMP_DAILY', payload, 10000);
     if (result?.daily) dailyStatus = result.daily;
-    doneCache.set(`${tweetId}:${kind}`, true);
+    if (kind !== 'follow') doneCache.set(`${itemId}:${kind}`, true);
     return result;
+  }
+
+  async function recordConfirmedFollow(handle) {
+    const result = await bumpDaily('follow', handle);
+    if (!result?.ok) throw new Error(result?.error || '每日关注统计更新失败。');
   }
 
   function likeButtonForArticle(article) {
@@ -2515,6 +2762,7 @@
   async function autoLikeReplyTarget(article, editor) {
     const tweetId = getTweetId(article);
     if (!settings.autoLike || !tweetId || !article?.isConnected || !editor?.isConnected) return false;
+    if (shouldSkipBlockedAutomation(article, '自动点赞')) return false;
     const previous = composerLikeStates.get(editor);
     if (previous?.tweetId === tweetId
       && ['pending', 'done', 'already-liked', 'capped', 'unavailable', 'failed'].includes(previous.status)) {
@@ -2539,6 +2787,10 @@
       ));
       if (!settings.autoLike || !article.isConnected || !editor.isConnected) {
         state.status = 'cancelled';
+        return false;
+      }
+      if (shouldSkipBlockedAutomation(article, '自动点赞')) {
+        state.status = 'blocked';
         return false;
       }
       if (isArticleLiked(article) || await isDone(tweetId, 'like')) {
@@ -2571,6 +2823,7 @@
     if (!postText) return false;
     if (settings.chineseOnly && !isChinesePost(article)) return false;
     if (isOwnPost(article)) return false;
+    if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) return false;
     if (automatic && await isDone(tweetId, 'draft')) return true;
 
     const openReply = findOpenReplyComposer();
@@ -2583,6 +2836,7 @@
       configuredTimeMs(settings.enterPostWaitMaxMs, 13000),
     ));
     if (!article.isConnected || (automatic && !pageAutomation.autoReplyFull)) return false;
+    if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) return false;
     let editor = openReply?.editor?.isConnected ? openReply.editor : findReplyComposerForArticle(article);
     if (!editor) {
       const replyButton = replyAction(article);
@@ -2614,6 +2868,11 @@
 
   function saveFullReplyFlow(flow) {
     try { sessionStorage.setItem(FULL_REPLY_FLOW_STORAGE_KEY, JSON.stringify(flow)); } catch (_) {}
+  }
+
+  function matchesFullReplyGeneratedDraft(flow, editor) {
+    const generatedText = String(flow?.generatedReplyText || '').trim();
+    return Boolean(generatedText && replyEditorText(editor) === generatedText);
   }
 
   function clearFullReplyFlow() {
@@ -2749,22 +3008,37 @@
   }
 
   function publishedOwnReplyMatches(tweetId, replyText) {
-    const expected = String(replyText || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    const normalize = (value) => String(value || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    const expected = normalize(replyText);
     if (!expected) return [];
+    const targetId = String(tweetId);
     const ownHandles = ownHandleSet();
     const matches = [];
-    for (const article of topLevelArticles()) {
+    const seenIds = new Set();
+    const considerReply = (id, data, text, handle) => {
+      const replyId = String(id || '');
+      if (!replyId || seenIds.has(replyId) || replyId === targetId) return;
+      if (normalize(text || data?.text) !== expected || !handle || !ownHandles.has(String(handle).replace(/^@/, '').toLowerCase())) return;
+      const related = String(data?.replyToTweetId || '') === targetId
+        || String(data?.conversationId || '') === targetId;
+      if (!related) return;
+      seenIds.add(replyId);
+      const createdAt = Date.parse(String(data?.createdAt || snowflakeToIso(replyId) || ''));
+      matches.push({ id: replyId, createdAt: Number.isFinite(createdAt) ? createdAt : 0 });
+    };
+
+    // Search every rendered tweet (including nested replies and modal content),
+    // not just feed roots; X can render a newly sent reply inside its dialog.
+    for (const article of document.querySelectorAll('article[data-testid="tweet"], article')) {
       const id = getTweetId(article);
-      if (!id || id === String(tweetId) || isPromotedArticle(article)) continue;
-      const text = getPostText(article).normalize('NFC').replace(/\s+/g, ' ').trim();
-      const handle = authorHandle(article);
-      if (text !== expected || !handle || !ownHandles.has(handle)) continue;
+      if (!id || isPromotedArticle(article)) continue;
       const data = tweetDataStore.get(String(id)) || getTweetDataForArticle(article, id);
-      const related = String(data?.replyToTweetId || '') === String(tweetId)
-        || String(data?.conversationId || '') === String(tweetId);
-      if (!related) continue;
-      const createdAt = Date.parse(String(data?.createdAt || snowflakeToIso(id) || ''));
-      matches.push({ id: String(id), createdAt: Number.isFinite(createdAt) ? createdAt : 0 });
+      considerReply(id, data, getPostText(article), authorHandle(article) || data?.screenName);
+    }
+    // CreateTweet responses can arrive before X mounts the reply in the DOM.
+    // The network hook has already extracted their authored, thread-linked data.
+    for (const [id, data] of tweetDataStore) {
+      if (!seenIds.has(String(id))) considerReply(id, data, data?.text, data?.screenName);
     }
     return matches;
   }
@@ -2793,6 +3067,7 @@
   async function fullAutoLikeTarget(article, { deferPause = false, flow = null, skipStepWait = false } = {}) {
     const tweetId = getTweetId(article);
     if (!settings.autoLike || !tweetId || !article?.isConnected) return false;
+    if (shouldSkipBlockedAutomation(article, '自动点赞')) return false;
     if (await isDone(tweetId, 'like') || isArticleLiked(article)) return false;
     const likeLimit = Math.max(1, Number(settings.dailyLikeLimit) || 100);
     if (Number(dailyStatus.likeCount || 0) >= likeLimit) {
@@ -2801,6 +3076,7 @@
     }
     if (!skipStepWait) await waitFullAutoStep('点赞');
     if (!pageAutomation.autoReplyFull || !settings.autoLike || !article.isConnected || isArticleLiked(article)) return false;
+    if (shouldSkipBlockedAutomation(article, '自动点赞')) return false;
     if (!await clickLikeIfAvailable(article)) return false;
     await bumpDaily('like', tweetId);
     await recordAutomatedAction({ deferPause, flow });
@@ -2873,6 +3149,10 @@
       beginFullReplyReturn(flow, { message: '未能在帖子详情页找到原帖，已返回主页。' });
       return true;
     }
+    if (shouldSkipBlockedAutomation(article, '全自动回复')) {
+      beginFullReplyReturn(flow);
+      return true;
+    }
     if (isOwnPost(article) || isPromotedArticle(article) || !getPostText(article)
       || (settings.chineseOnly && !isChinesePost(article))) {
       bridgeSend('XEE_LOG', { line: `全自动回复跳过帖子 ${tweetId}：自己的帖子、广告或不符合内容筛选。` });
@@ -2886,28 +3166,34 @@
       return false;
     }
     if (openReply && replyEditorText(openReply.editor)
+      && !matchesFullReplyGeneratedDraft(flow, openReply.editor)
       && !isXPrefilledMentionOnly(article, openReply.editor)) {
       beginFullReplyReturn(flow, { manualReview: true, message: '检测到已有回复草稿；自动化不会覆盖或发送，请检查当前回复框。' });
       return false;
     }
+    const editorAtStart = openReply?.tweetId === tweetId ? openReply.editor : findReplyComposerForArticle(article);
+    const resumeGeneratedDraft = Boolean(editorAtStart && matchesFullReplyGeneratedDraft(flow, editorAtStart));
 
     try {
-      flow.phase = 'collecting';
-      saveFullReplyFlow(flow);
-      await waitFullAutoStep('等待评论加载');
-      if (flow.scrollComments) {
-        const scrollCount = Math.max(1, Math.min(3, Number(flow.commentScrollCount) || 1));
-        for (let index = 0; index < scrollCount; index += 1) {
-          if (!pageAutomation.autoReplyFull) return false;
-          window.scrollBy({ top: Math.max(380, Math.round(window.innerHeight * 0.62)), behavior: 'smooth' });
-          await waitFullAutoStep('滚动评论');
+      let comments = [];
+      if (!resumeGeneratedDraft) {
+        flow.phase = 'collecting';
+        saveFullReplyFlow(flow);
+        await waitFullAutoStep('等待评论加载');
+        if (flow.scrollComments) {
+          const scrollCount = Math.max(1, Math.min(3, Number(flow.commentScrollCount) || 1));
+          for (let index = 0; index < scrollCount; index += 1) {
+            if (!pageAutomation.autoReplyFull) return false;
+            window.scrollBy({ top: Math.max(380, Math.round(window.innerHeight * 0.62)), behavior: 'smooth' });
+            await waitFullAutoStep('滚动评论');
+          }
         }
+        comments = await waitForRelevantComments(article, tweetId, 12000);
+        if (!comments.length) throw new Error('等待评论区加载超时；全自动回复未请求 AI。');
+        if (!pageAutomation.autoReplyFull || !article.isConnected) return false;
+        flow.commentCount = comments.length;
       }
-      const comments = await waitForRelevantComments(article, tweetId, 12000);
-      if (!comments.length) throw new Error('等待评论区加载超时；全自动回复未请求 AI。');
-      if (!pageAutomation.autoReplyFull || !article.isConnected) return false;
-      flow.commentCount = comments.length;
-      flow.phase = 'preparing-reply';
+      flow.phase = resumeGeneratedDraft ? 'drafted' : 'preparing-reply';
       saveFullReplyFlow(flow);
 
       article.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -2927,32 +3213,68 @@
         editor = await waitForReplyComposer(article, 10000);
       }
       if (!editor) throw new Error('回复框加载超时。');
-      if (replyEditorText(editor) && !isXPrefilledMentionOnly(article, editor)) {
+      let replyText = '';
+      const isGeneratedDraft = matchesFullReplyGeneratedDraft(flow, editor);
+      if (replyEditorText(editor) && !isGeneratedDraft && !isXPrefilledMentionOnly(article, editor)) {
         beginFullReplyReturn(flow, { manualReview: true, message: '回复框已有用户草稿；为避免覆盖或误发，自动化已暂停。' });
         return false;
       }
-      if (!clearXPrefilledMention(article, editor)) {
-        beginFullReplyReturn(flow, { manualReview: true, message: '无法安全清理 X 自动添加的用户名；自动化已暂停，请检查回复框。' });
+      if (isGeneratedDraft) {
+        // A page reload may rebuild the composer and lose the in-memory marker.
+        // Resume only when its text exactly matches the value persisted by this flow.
+        replyText = String(flow.generatedReplyText || '').trim();
+      } else {
+        if (!clearXPrefilledMention(article, editor)) {
+          beginFullReplyReturn(flow, { manualReview: true, message: '无法安全清理 X 自动添加的用户名；自动化已暂停，请检查回复框。' });
+          return false;
+        }
+        flow.generatedReplyText = '';
+        flow.phase = 'preparing-reply';
+        saveFullReplyFlow(flow);
+        await waitFullAutoStep('生成回复');
+        const context = fullReplyPromptContext(article, comments);
+        const candidates = await generateCandidates(article, selectedTemplate(), 1, { postTextOverride: context });
+        replyText = String(candidates?.[0] || '').trim();
+        if (!replyText) throw new Error('AI 没有返回可用的回复内容。');
+        if (shouldSkipBlockedAutomation(article, '全自动回复')) {
+          beginFullReplyReturn(flow);
+          return true;
+        }
+        if (!pageAutomation.autoReplyFull || !article.isConnected || isOwnPost(article)) return false;
+        flow.generatedReplyText = replyText;
+        flow.phase = 'drafting';
+        saveFullReplyFlow(flow);
+        const insertedEditor = await insertReplyTextReliably(article, replyText, editor, { preserveNonEmpty: true });
+        if (!insertedEditor || !replyEditorContains(insertedEditor, replyText)) {
+          throw new Error('回复框没有接收 AI 回复内容。');
+        }
+        editor = insertedEditor;
+        flow.phase = 'drafted';
+        saveFullReplyFlow(flow);
+      }
+      if (!replyText) throw new Error('没有可发送的回复内容。');
+      await waitFullAutoStep('发送回复');
+      if (!pageAutomation.autoReplyFull || !article.isConnected || isOwnPost(article)) return false;
+      if (shouldSkipBlockedAutomation(article, '全自动回复')) {
+        beginFullReplyReturn(flow, { manualReview: true, message: '作者命中屏蔽名单；自动化不会发送，草稿保留在回复框中，请检查。' });
         return false;
       }
-
-      await waitFullAutoStep('生成回复');
-      const context = fullReplyPromptContext(article, comments);
-      const candidates = await generateCandidates(article, selectedTemplate(), 1, { postTextOverride: context });
-      const replyText = String(candidates?.[0] || '').trim();
-      if (!replyText) throw new Error('AI 没有返回可用的回复内容。');
-      if (!pageAutomation.autoReplyFull || !article.isConnected || isOwnPost(article)) return false;
-      const insertedEditor = await insertReplyTextReliably(article, replyText, editor, { preserveNonEmpty: true });
-      if (!insertedEditor || !replyEditorContains(insertedEditor, replyText)) {
-        throw new Error('回复框没有接收 AI 回复内容。');
+      if (replyEditorText(editor) !== replyText) {
+        beginFullReplyReturn(flow, { manualReview: true, message: '回复内容在发送前发生变化；自动化不会发送或覆盖，请检查回复框中的草稿。' });
+        return false;
       }
-      editor = insertedEditor;
-      await waitFullAutoStep('发送回复');
-      if (!pageAutomation.autoReplyFull || !article.isConnected || isOwnPost(article)
-        || !replyEditorContains(editor, replyText)) return false;
       const composerRoot = findReplyComposerRoot(editor);
       const submitButton = composerRoot && await waitForComposerSubmitButton(composerRoot, editor);
       const submitForm = editor.closest('form');
+      if (!pageAutomation.autoReplyFull || !article.isConnected) return false;
+      if (shouldSkipBlockedAutomation(article, '全自动回复')) {
+        beginFullReplyReturn(flow, { manualReview: true, message: '作者命中屏蔽名单；自动化不会发送，草稿保留在回复框中，请检查。' });
+        return false;
+      }
+      if (replyEditorText(editor) !== replyText) {
+        beginFullReplyReturn(flow, { manualReview: true, message: '回复内容在发送前发生变化；自动化不会发送或覆盖，请检查回复框中的草稿。' });
+        return false;
+      }
       const previousReplyIds = findPublishedOwnReplyIds(tweetId, replyText);
       const submittedAt = Date.now();
       if (submitButton && !composerSubmitDisabled(submitButton)) {
@@ -2986,7 +3308,8 @@
         doneCache.set(`${tweetId}:reply`, true);
         await requestBridge('XEE_MARK_DONE', { tweetId, kind: 'reply' }, 8000);
       }
-      bridgeSend('XEE_LOG', { line: `全自动回复已发送到帖子 ${tweetId}；提示上下文包含 ${comments.length} 条非广告评论。` });
+      const usedCommentCount = Math.max(comments.length, Number(flow.commentCount) || 0);
+      bridgeSend('XEE_LOG', { line: `全自动回复已发送到帖子 ${tweetId}；提示上下文包含 ${usedCommentCount} 条非广告评论。` });
       await recordAutomatedAction({ deferPause: true, flow });
       if (pageAutomation.autoReplyFull && flow.likeOrder === 'after' && settings.autoLike) {
         await fullAutoLikeTarget(article, { deferPause: true, flow, skipStepWait: true });
@@ -3064,6 +3387,7 @@
       const tweetId = getTweetId(article);
       if (!tweetId || fullReplyWasVisited(tweetId) || isPromotedArticle(article) || !getPostText(article)) continue;
       if (!authorHandle(article) || isOwnPost(article) || (settings.chineseOnly && !isChinesePost(article))) continue;
+      if (shouldSkipBlockedAutomation(article, '全自动回复')) continue;
       if (await isDone(tweetId, 'reply') || await isDone(tweetId, 'draft')) {
         rememberFullReplyVisited(tweetId);
         continue;
@@ -3252,42 +3576,39 @@
 
   async function clickFollowButton(result) {
     const handle = String(result?.handle || '');
-    if (!handle || (await syncFollowCooldownStatus()) > 0) return false;
+    const notConfirmed = { confirmed: false, clicked: false };
+    if (!handle || (await syncFollowCooldownStatus()) > 0) return notConfirmed;
     // The account list may virtualize/recycle rows while a cooldown check is
     // awaiting storage. Re-resolve by handle and verify the row still belongs
     // to this user immediately before clicking.
     const liveCard = currentFollowCardForHandle(handle, result?.container);
-    if (!liveCard || !userHandlesIn(liveCard.container).includes(handle)) return false;
+    if (!liveCard || !userHandlesIn(liveCard.container).includes(handle)) return notConfirmed;
     let button = followButtonForUserCard(liveCard.container);
-    if (!button || !isVisible(button)) return false;
-    if (followButtonIsAlreadyHandled(button)) return true;
-    if (!followButtonCanBeClicked(button)) return false;
+    if (!button || !isVisible(button)) return notConfirmed;
+    if (followButtonIsAlreadyHandled(button)) return { confirmed: true, clicked: false };
+    if (!followButtonCanBeClicked(button)) return notConfirmed;
 
     const context = { expiresAt: Date.now() + 20000, handle, status: 'pending', rateLimited: false };
     activeFollowRateContext = context;
     button.click();
     const end = Date.now() + 2400;
     while (Date.now() < end) {
-      await wait(140);
+      await wait(60);
       const uiMessage = followRateLimitMessageFromUi();
       if (uiMessage) {
         noteFollowRateLimit(uiMessage, context);
-        return false;
+        return notConfirmed;
       }
       const currentCard = currentFollowCardForHandle(handle, liveCard.container);
       const updatedButton = followButtonForUserCard(currentCard?.container);
       if (followButtonIsAlreadyHandled(updatedButton)) {
         context.status = 'confirmed';
-        return true;
+        return { confirmed: true, clicked: true };
       }
       button = updatedButton || button;
-      if (!updatedButton && !button.isConnected) {
-        context.status = 'confirmed';
-        return true;
-      }
-      if (context.rateLimited) return false;
+      if (context.rateLimited) return notConfirmed;
     }
-    return false;
+    return notConfirmed;
   }
 
   function escapeRegExp(value) {
@@ -3339,8 +3660,8 @@
       if (!followButtonCanBeClicked(button)) continue;
       if (Date.now() < (visibleFollowRetryAt.get(key) || 0)) continue;
 
-      const followed = await clickFollowButton(result);
-      if (!followed) {
+      const followResult = await clickFollowButton(result);
+      if (!followResult.confirmed) {
         if (followCooldownRemainingMs() > 0) {
           nextVisibleFollowAt = Math.max(nextVisibleFollowAt, followCooldownUntil);
           return true;
@@ -3351,9 +3672,16 @@
       }
       visibleFollowProcessed.add(key);
       visibleFollowRetryAt.delete(key);
-      nextVisibleFollowAt = Date.now() + followIntervalDelay();
-      bridgeSend('XEE_LOG', { line: `已关注可见匹配用户 @${result.handle}（匹配字符「${term}」）。` });
-      await recordAutomatedAction();
+      if (followResult.clicked) {
+        nextVisibleFollowAt = Date.now() + followIntervalDelay();
+        bridgeSend('XEE_LOG', { line: `已确认关注可见匹配用户 @${result.handle}（匹配字符「${term}」）。` });
+        await recordConfirmedFollow(result.handle).catch((error) => {
+          bridgeSend('XEE_LOG', { line: `已确认关注 @${result.handle}，但今日关注统计更新失败：${error.message || String(error)}` });
+        });
+        await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() });
+      } else {
+        bridgeSend('XEE_LOG', { line: `匹配用户 @${result.handle} 已处于关注状态，未重复操作。` });
+      }
       return true;
     }
     return false;
@@ -3416,6 +3744,13 @@
   function followIntervalDelay() {
     const interval = configuredTimeMs(settings.followIntervalMs, 60000);
     return jitterDelay(Math.min(3600000, interval));
+  }
+
+  function shouldSkipFollowHumanPause() {
+    const interval = configuredTimeMs(settings.followIntervalMs, 60000);
+    const configuredMaxPause = Number(settings.humanPauseMaxMs);
+    const maxPause = Number.isFinite(configuredMaxPause) ? Math.max(10, configuredMaxPause) : 18000;
+    return interval < maxPause;
   }
 
   function completeFollowSearchTerm(flow, term, result) {
@@ -3485,7 +3820,8 @@
         continue;
       }
       if (!isVisible(result.container) || !isVisible(button) || !followButtonCanBeClicked(button)) continue;
-      if (!await clickFollowButton(result)) {
+      const followResult = await clickFollowButton(result);
+      if (!followResult.confirmed) {
         if (followCooldownRemainingMs() > 0) {
           flow.nextAllowedAt = Math.max(Date.now() + followCooldownRemainingMs(), Number(flow.nextAllowedAt) || 0);
           saveFollowFlow(flow);
@@ -3497,12 +3833,25 @@
         return;
       }
       markFollowAccountProcessed(flow, term, result.handle);
-      flow.lastFollowAt = Date.now();
-      flow.nextAllowedAt = flow.lastFollowAt + followIntervalDelay();
-      flow.lastResult = 'followed';
+      if (followResult.clicked) {
+        flow.lastFollowAt = Date.now();
+        flow.nextAllowedAt = flow.lastFollowAt + followIntervalDelay();
+        flow.lastResult = 'followed';
+      } else {
+        flow.lastFollowAt = 0;
+        flow.nextAllowedAt = Date.now();
+        flow.lastResult = 'processed';
+      }
       saveFollowFlow(flow);
-      await wait(900);
-      bridgeSend('XEE_LOG', { line: `已关注匹配用户 @${result.handle}（匹配字符「${term}」）。` });
+      if (followResult.clicked) {
+        await recordConfirmedFollow(result.handle).catch((error) => {
+          bridgeSend('XEE_LOG', { line: `已确认关注 @${result.handle}，但今日关注统计更新失败：${error.message || String(error)}` });
+        });
+        bridgeSend('XEE_LOG', { line: `已确认关注匹配用户 @${result.handle}（匹配字符「${term}」）。` });
+        await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() });
+      } else {
+        bridgeSend('XEE_LOG', { line: `匹配用户 @${result.handle} 已处于关注状态，未重复操作。` });
+      }
       return;
     }
     if (recordsChanged) {
@@ -3525,6 +3874,10 @@
     }
     if (matches.length > 0 && pendingMatches.length === 0) {
       completeFollowSearchTerm(flow, term, flow.lastResult || 'processed');
+      return;
+    }
+    if (!matches.length && flow.scrollAttempts >= FOLLOW_SEARCH_SCROLLS) {
+      completeFollowSearchTerm(flow, term, 'not-found');
       return;
     }
 
@@ -3592,7 +3945,7 @@
       try {
         if (settings.autoFollow && await processVisibleFollowMatches(followTargets)) return;
         if (pageAutomation.autoFollowFull) {
-          if (await maybeHumanIdleBreak()) return;
+          if (!shouldSkipFollowHumanPause() && await maybeHumanIdleBreak()) return;
           if (maybeStartFollowSearch()) return;
         }
       } catch (error) {
@@ -3612,9 +3965,15 @@
     finally { automationRunning = false; }
   }
 
+  function automationTickIntervalMs() {
+    const followEnabled = (settings.autoFollow || pageAutomation.autoFollowFull) && configuredFollowTargets().length > 0;
+    if (!followEnabled) return 1800;
+    return Math.max(100, Math.min(1800, configuredTimeMs(settings.followIntervalMs, 60000)));
+  }
+
   function startAutomationLoop() {
     if (automationTimer) clearInterval(automationTimer);
-    automationTimer = setInterval(automationTick, 1800);
+    automationTimer = setInterval(automationTick, automationTickIntervalMs());
     refreshStatus();
   }
 
@@ -3717,7 +4076,7 @@
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['aria-label', 'aria-pressed', 'data-testid', 'data-engagement-action', 'datetime', 'href'],
+      attributeFilter: ['aria-label', 'aria-pressed', 'data-testid', 'data-engagement-action', 'data-user-id', 'datetime', 'href'],
       characterData: true,
     });
     scheduleRender();

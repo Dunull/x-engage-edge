@@ -6,7 +6,6 @@ const DEFAULT_SETTINGS = {
   viral: 10000,
   lowVelocityThreshold: 20,
   badgeStyle: 'pill-solid',
-  showBookmarkCount: true,
   aiProvider: 'x-grok',
   aiModel: 'grok-3-latest',
   aiBaseUrl: 'https://api.openai.com/v1',
@@ -41,6 +40,7 @@ const DEFAULT_SETTINGS = {
   humanIdleMaxMs: 600000,
   followIntervalMs: 60000,
   ownHandles: '',
+  blockedUserIds: '',
   followTarget: '',
   autoFollow: false,
   leaderboardEnabled: true,
@@ -58,6 +58,18 @@ let pageAutomationQueue = Promise.resolve();
 function todayKey() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function createDailyRecord() {
+  return { date: todayKey(), replyCount: 0, draftCount: 0, likeCount: 0, followCount: 0, followedAccounts: [], done: {} };
+}
+
+let dailyMutationQueue = Promise.resolve();
+
+function queueDailyMutation(operation) {
+  const pending = dailyMutationQueue.then(operation);
+  dailyMutationQueue = pending.catch(() => undefined);
+  return pending;
 }
 
 async function getSettings() {
@@ -165,20 +177,22 @@ async function getStatus() {
     await chrome.storage.local.set({ lastAiReq: normalizedAiRequest });
   }
   const lastAiReq = formatLastAiRequest(normalizedAiRequest);
-  const daily = local.daily || {};
+  let daily = local.daily || {};
   if (daily.date !== todayKey()) {
-    daily.date = todayKey();
-    daily.replyCount = 0;
-    daily.draftCount = 0;
-    daily.likeCount = 0;
-    daily.done = {};
-    await chrome.storage.local.set({ daily });
+    daily = await queueDailyMutation(async () => {
+      const { daily: latest } = await chrome.storage.local.get(['daily']);
+      if (latest?.date === todayKey()) return latest;
+      const reset = createDailyRecord();
+      await chrome.storage.local.set({ daily: reset });
+      return reset;
+    });
   }
   return {
     date: daily.date,
     replyCount: daily.replyCount || 0,
     draftCount: daily.draftCount || 0,
     likeCount: daily.likeCount || 0,
+    followCount: daily.followCount || 0,
     followCooldownUntil: Math.max(0, Number(local.followCooldownUntil) || 0),
     doneCount: Object.keys(daily.done || {}).length,
     lastAiReq,
@@ -231,33 +245,50 @@ function validTweetId(tweetId) {
   return /^\d{1,30}$/.test(String(tweetId || ''));
 }
 
-async function bumpDaily(kind, tweetId) {
-  if (!['reply', 'draft', 'like'].includes(kind)) throw new Error('无效的每日计数类型。');
-  if (!validTweetId(tweetId)) throw new Error('无效的帖子 ID。');
-  const { daily } = await chrome.storage.local.get(['daily']);
-  const d = daily && daily.date === todayKey() ? daily : { date: todayKey(), replyCount: 0, draftCount: 0, likeCount: 0, done: {} };
-  if (kind === 'reply') d.replyCount = (d.replyCount || 0) + 1;
-  if (kind === 'draft') d.draftCount = (d.draftCount || 0) + 1;
-  if (kind === 'like') d.likeCount = (d.likeCount || 0) + 1;
-  if (tweetId) {
-    d.done = d.done || {};
-    const previous = d.done[tweetId];
-    d.done[tweetId] = previous && typeof previous === 'object' ? previous : (previous ? { done: true } : {});
-    d.done[tweetId][kind || 'done'] = true;
+async function bumpDaily(kind, tweetId, targetId = '') {
+  if (kind === 'follow') {
+    if (!/^[A-Za-z0-9_]{1,15}$/.test(String(targetId || ''))) throw new Error('无效的关注用户。');
+  } else {
+    if (!['reply', 'draft', 'like'].includes(kind)) throw new Error('无效的每日计数类型。');
+    if (!validTweetId(tweetId)) throw new Error('无效的帖子 ID。');
   }
-  await chrome.storage.local.set({ daily: d });
-  return d;
+  return queueDailyMutation(async () => {
+    const { daily } = await chrome.storage.local.get(['daily']);
+    const d = daily && daily.date === todayKey() ? daily : createDailyRecord();
+    if (kind === 'reply') d.replyCount = (d.replyCount || 0) + 1;
+    if (kind === 'draft') d.draftCount = (d.draftCount || 0) + 1;
+    if (kind === 'like') d.likeCount = (d.likeCount || 0) + 1;
+    if (kind === 'follow' && targetId) {
+      const account = String(targetId).toLowerCase();
+      const followedAccounts = Array.isArray(d.followedAccounts) ? d.followedAccounts : [];
+      if (!followedAccounts.includes(account)) {
+        followedAccounts.push(account);
+        d.followCount = (Number(d.followCount) || 0) + 1;
+      }
+      d.followedAccounts = followedAccounts;
+    }
+    if (kind !== 'follow' && tweetId) {
+      d.done = d.done || {};
+      const previous = d.done[tweetId];
+      d.done[tweetId] = previous && typeof previous === 'object' ? previous : (previous ? { done: true } : {});
+      d.done[tweetId][kind || 'done'] = true;
+    }
+    await chrome.storage.local.set({ daily: d });
+    return d;
+  });
 }
 
 async function markDone(tweetId, kind = 'done') {
   if (!validTweetId(tweetId) || !['done', 'like', 'draft', 'reply', 'follow'].includes(kind)) return;
-  const { daily } = await chrome.storage.local.get(['daily']);
-  const d = daily && daily.date === todayKey() ? daily : { date: todayKey(), replyCount: 0, draftCount: 0, likeCount: 0, done: {} };
-  d.done = d.done || {};
-  const previous = d.done[tweetId];
-  d.done[tweetId] = previous && typeof previous === 'object' ? previous : (previous ? { done: true } : {});
-  d.done[tweetId][kind || 'done'] = true;
-  await chrome.storage.local.set({ daily: d });
+  return queueDailyMutation(async () => {
+    const { daily } = await chrome.storage.local.get(['daily']);
+    const d = daily && daily.date === todayKey() ? daily : createDailyRecord();
+    d.done = d.done || {};
+    const previous = d.done[tweetId];
+    d.done[tweetId] = previous && typeof previous === 'object' ? previous : (previous ? { done: true } : {});
+    d.done[tweetId][kind || 'done'] = true;
+    await chrome.storage.local.set({ daily: d });
+  });
 }
 
 async function isDone(tweetId, kind = 'done') {
@@ -557,7 +588,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await appendLog(String(message.line || '').slice(0, 500));
         sendResponse({ ok: true });
       } else if (message.type === 'XEE_BUMP_DAILY') {
-        const daily = await bumpDaily(message.kind, message.tweetId);
+        const daily = await bumpDaily(message.kind, message.tweetId, message.targetId);
         sendResponse({ ok: true, daily });
       } else if (message.type === 'XEE_MARK_DONE') {
         await markDone(message.tweetId, message.kind || 'done');
@@ -565,7 +596,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } else if (message.type === 'XEE_IS_DONE') {
         sendResponse({ ok: true, done: await isDone(message.tweetId, message.kind || 'done') });
       } else if (message.type === 'XEE_RESET_DAILY') {
-        await chrome.storage.local.set({ daily: { date: todayKey(), replyCount: 0, draftCount: 0, likeCount: 0, done: {} } });
+        await queueDailyMutation(() => chrome.storage.local.set({ daily: createDailyRecord() }));
         sendResponse({ ok: true });
       } else {
         sendResponse({ ok: false, error: '未知请求类型。' });

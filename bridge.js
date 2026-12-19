@@ -50,7 +50,7 @@
     } else if (d.type === 'XEE_LOG') {
       chrome.runtime.sendMessage({ type: 'XEE_LOG', line: d.line || '' }).catch(() => {});
     } else if (d.type === 'XEE_BUMP_DAILY') {
-      chrome.runtime.sendMessage({ type: 'XEE_BUMP_DAILY', kind: d.kind, tweetId: d.tweetId })
+      chrome.runtime.sendMessage({ type: 'XEE_BUMP_DAILY', kind: d.kind, tweetId: d.tweetId, targetId: d.targetId })
         .then((res) => postToMain({ type: 'XEE_DAILY_RESULT', requestId: d.requestId, ok: !!res?.ok, daily: res?.daily }))
         .catch(() => {});
     } else if (d.type === 'XEE_MARK_DONE') {

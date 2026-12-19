@@ -26,6 +26,7 @@
       <div class="stat-grid">
         <article class="stat-card"><span class="stat-icon violet">✦</span><div><small>今日回复 / 草稿</small><strong id="reply-count">0 / 0</strong></div></article>
         <article class="stat-card"><span class="stat-icon orange">♥</span><div><small>今日点赞</small><strong id="like-count">0</strong></div></article>
+        <article class="stat-card"><span class="stat-icon violet">↗</span><div><small>今日关注</small><strong id="follow-count">0</strong></div></article>
       </div>
       <section class="settings-card overview-automation-card" aria-label="全自动操作">
         <span class="card-title">全自动操作</span>
@@ -90,9 +91,9 @@
       <label class="field provider-openai"><span>兼容 API Base URL</span><input id="ai-base-url" type="url" placeholder="https://api.openai.com/v1"><small>首次测试自定义域名时，Edge 会询问是否授权访问该 API 主机。</small></label>
       <div class="field provider-ollama"><label class="field"><span>Ollama API URL</span><input id="ollama-url" type="url" placeholder="http://127.0.0.1:11434/api/generate"></label><label class="field"><span>Ollama 模型</span><input id="ollama-model" type="text" placeholder="qwen2.5:3b"></label></div>
       <label class="field api-key-field"><span>API Key</span><div class="input-with-action"><input id="ai-key" type="password" autocomplete="off" placeholder="输入新 Key 以设置或替换"><button type="button" id="clear-key" class="text-button">清除</button></div><small id="key-state">未配置。Grok、Ollama 和 Pollinations 不需要此 Key。</small></label>
+      <label class="check-row" id="temporary-chat-field" style="display:none"><input id="temporary-chat" type="checkbox"><span>Grok 使用临时对话</span><small>不写入 Grok 历史记录（如果当前账号支持）</small></label>
       <label class="field"><span>系统提示词</span><textarea id="system-prompt" rows="3" spellcheck="false"></textarea></label>
       <label class="field"><span>回复模板</span><select id="prompt-template"></select><textarea id="prompt-text" rows="5" spellcheck="false"></textarea><small>使用「[推文内容]」作为帖子正文占位符；Grok 模式下会请求多条候选。</small></label>
-      <label class="check-row"><input id="temporary-chat" type="checkbox"><span>Grok 使用临时对话</span><small>不写入 Grok 历史记录（如果当前账号支持）</small></label>
       <div class="button-row ai-actions"><button class="button button-secondary" id="test-ai">测试连接</button></div>
       <div class="test-result" id="test-result" hidden></div>
       <details class="diagnostics"><summary>最近一次请求 / 响应</summary><div><strong>请求</strong><pre id="last-request">尚无记录</pre></div><div><strong>响应</strong><pre id="last-response">尚无记录</pre></div></details>
@@ -112,6 +113,7 @@
         </div>
         <small>每日限额只在对应自动化开关启用时生效（此处为自动点赞上限）；自动生成的草稿不计入、也不受每日回复限额限制。仅「全自动回复」会自动发送，自动草稿和手动 AI 候选仍需检查后手动发送。</small>
         <label class="field"><span>自己的 X 用户名（逗号分隔）</span><input id="own-handles" type="text" placeholder="例如：myhandle, secondhandle"></label>
+        <label class="field"><span>屏蔽用户 ID（逗号、分号或换行分隔）</span><textarea id="blocked-user-ids" rows="2" spellcheck="false" placeholder="例如：1234567890, 9876543210"></textarea><small>匹配时跳过全自动回复、自动点赞和自动回复草稿；已启用屏蔽名单但未能读取作者 ID 时，也会跳过这些自动操作。</small></label>
       </div>
       <div class="settings-card">
         <span class="card-title">处理当前帖子时等待（秒）</span>
@@ -172,12 +174,11 @@
         <span class="card-title">热度徽章</span>
         <p class="fine-print">按每小时浏览速度显示热度等级；样式与 X Viral Monitor 的徽章保持一致。浏览量缺失时显示「热度待获取」。</p>
         <div class="field-grid">
+          <label class="field"><span>低速阈值（浏览/小时）</span><input id="low-velocity-threshold" type="number" min="0" step="1"></label>
           <label class="field"><span>上升阈值（浏览/小时）</span><input id="trending-threshold" type="number" min="1" step="100"></label>
           <label class="field"><span>爆热阈值（浏览/小时）</span><input id="viral-threshold" type="number" min="1" step="100"></label>
-          <label class="field"><span>低速阈值（浏览/小时）</span><input id="low-velocity-threshold" type="number" min="0" step="1"><small>浏览速度不高于此值时显示 🥀 图标和浏览/小时速度；默认 20 次/小时。</small></label>
         </div>
         <label class="field"><span>徽章样式</span><select id="badge-style"><option value="pill-solid">彩色胶囊</option><option value="inline-classic">简洁文字</option><option value="pill-icon">紧凑胶囊</option></select></label>
-        <label class="check-row"><input id="show-bookmarks" type="checkbox"><span>在热度提示中包含书签数</span></label>
       </div>
     </section>
 

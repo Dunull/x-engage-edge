@@ -3,7 +3,6 @@ const DEFAULTS = {
   viral: 10000,
   lowVelocityThreshold: 20,
   badgeStyle: 'pill-solid',
-  showBookmarkCount: true,
   aiProvider: 'x-grok',
   aiModel: 'grok-3-latest',
   aiBaseUrl: 'https://api.openai.com/v1',
@@ -37,6 +36,7 @@ const DEFAULTS = {
   humanIdleMaxMs: 600000,
   followIntervalMs: 60000,
   ownHandles: '',
+  blockedUserIds: '',
   followTarget: '',
   autoFollow: false,
   leaderboardEnabled: true,
@@ -266,6 +266,7 @@ function fillForm() {
   setValue('chinese-only', settings.chineseOnly);
   setValue('daily-like-limit', settings.dailyLikeLimit);
   setValue('own-handles', settings.ownHandles);
+  setValue('blocked-user-ids', settings.blockedUserIds);
   setDurationValue('enter-min', settings.enterPostWaitMinMs, 1000);
   setDurationValue('enter-max', settings.enterPostWaitMaxMs, 1000);
   setDurationValue('after-reply-like-min', settings.afterReplyLikeWaitMinMs, 1000);
@@ -288,7 +289,6 @@ function fillForm() {
   setValue('viral-threshold', settings.viral);
   setValue('low-velocity-threshold', settings.lowVelocityThreshold);
   setValue('badge-style', settings.badgeStyle);
-  setValue('show-bookmarks', settings.showBookmarkCount);
   updateKeyState();
   $('follow-target-warning').hidden = !((settings.autoFollow || pageAutomationStatus.autoFollowFull) && !hasFollowTargets(settings.followTarget));
   renderTemplatePicker();
@@ -334,6 +334,8 @@ function updateProviderFields() {
   document.querySelectorAll('.provider-openai').forEach((node) => { node.style.display = provider === 'openai' || provider === 'auto' ? 'flex' : 'none'; });
   document.querySelectorAll('.provider-ollama').forEach((node) => { node.style.display = provider === 'ollama' || provider === 'auto' ? 'block' : 'none'; });
   document.querySelectorAll('.api-key-field').forEach((node) => { node.style.display = ['gemini', 'openai', 'auto'].includes(provider) ? 'flex' : 'none'; });
+  const temporaryChatField = $('temporary-chat-field');
+  if (temporaryChatField) temporaryChatField.style.display = provider === 'x-grok' ? 'flex' : 'none';
   const model = $('ai-model');
   const placeholders = { 'x-grok': 'grok-3-latest', gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', ollama: '由 Ollama 模型决定', pollinations: 'openai', auto: '服务商默认模型' };
   model.placeholder = placeholders[provider] || '';
@@ -495,6 +497,7 @@ function buildAutomationPatch() {
     chineseOnly: $('chinese-only').checked,
     dailyLikeLimit: Math.max(1, Math.min(2000, number('daily-like-limit', 100))),
     ownHandles: $('own-handles').value.trim(),
+    blockedUserIds: $('blocked-user-ids').value.trim(),
     enterPostWaitMinMs: seconds('enter-min', 8000),
     enterPostWaitMaxMs: seconds('enter-max', 13000),
     afterReplyLikeWaitMinMs: seconds('after-reply-like-min', 2000),
@@ -528,7 +531,6 @@ function buildBadgePatch() {
     viral: Math.max(1, number('viral-threshold', 10000)),
     lowVelocityThreshold: Math.max(0, Number.isFinite(lowVelocityValue) ? lowVelocityValue : 20),
     badgeStyle: $('badge-style').value,
-    showBookmarkCount: $('show-bookmarks').checked,
   };
 }
 
@@ -638,8 +640,8 @@ function onSettingChanged(id, group, immediate) {
 
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat'],
-  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'own-handles', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-target', 'follow-interval'],
-  display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'badge-style', 'show-bookmarks'],
+  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-target', 'follow-interval'],
+  display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'badge-style'],
 };
 
 for (const [group, ids] of Object.entries(AUTO_SAVE_GROUPS)) {
@@ -697,6 +699,7 @@ async function refreshStatus() {
     const status = response.status || {};
     $('reply-count').textContent = `${status.replyCount || 0} / ${status.draftCount || 0}`;
     $('like-count').textContent = String(status.likeCount || 0);
+    $('follow-count').textContent = String(status.followCount || 0);
     followCooldownUntil = Math.max(followCooldownUntil, Number(status.followCooldownUntil) || 0);
     renderFollowCooldown();
     $('last-request').textContent = status.lastAiReq || '尚无记录';
