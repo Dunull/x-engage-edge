@@ -824,18 +824,66 @@
     return { icon: '🌱', label: '普通', tier: 'normal' };
   }
 
+  const HEADER_MORE_CONTROL_SELECTOR = '[data-testid="caret"], button[data-slot="xds-menu-trigger"], button[data-testid*="caret"], [role="button"][data-testid*="caret"], button[aria-label*="More" i], [role="button"][aria-label*="More" i], button[aria-label*="更多"], [role="button"][aria-label*="更多"]';
+
+  function findHeaderMoreControl(article) {
+    const candidates = ownNodes(article, HEADER_MORE_CONTROL_SELECTOR);
+    return candidates.find((node) => node.getClientRects().length > 0) || candidates[0] || null;
+  }
+
   function findHeaderRow(article) {
     const userName = ownNodes(article, '[data-testid="User-Name"], .x-middot-group, [data-anchor-to-hovered-child]')[0];
     if (!userName) return null;
+    const moreControl = findHeaderMoreControl(article);
     let node = userName.parentElement;
-    let fallback = node;
+    let rowWithMoreControl = null;
+    let firstFlexRow = null;
     while (node && node !== article) {
       const style = getComputedStyle(node);
-      if (style.display === 'flex' && style.flexDirection === 'row' && node.contains(userName)) return node;
-      fallback = node;
+      const isFlexRow = ['flex', 'inline-flex'].includes(style.display)
+        && (style.flexDirection === 'row' || style.flexDirection === 'row-reverse');
+      if (isFlexRow && node.contains(userName)) {
+        firstFlexRow ||= node;
+        if (moreControl && node.contains(moreControl)) return node;
+      }
+      if (moreControl && node.contains(moreControl)) rowWithMoreControl ||= node;
       node = node.parentElement;
     }
-    return fallback;
+    // X may wrap the More control one level below the header flex row. Prefer
+    // the shared row; only use the smaller author row if no shared container is
+    // available, so the badge can be inserted directly before the More slot.
+    return rowWithMoreControl || firstFlexRow || userName.parentElement;
+  }
+
+  function findHeaderMoreHost(header, moreControl) {
+    if (!moreControl || !header.contains(moreControl)) return header;
+    let node = moreControl.parentElement;
+    while (node && header.contains(node)) {
+      const style = getComputedStyle(node);
+      if (['flex', 'inline-flex'].includes(style.display)
+        && (style.flexDirection === 'row' || style.flexDirection === 'row-reverse')) return node;
+      if (node === header) break;
+      node = node.parentElement;
+    }
+    return header;
+  }
+
+  function placeHeatBadgeInHeader(article, badge) {
+    const header = findHeaderRow(article);
+    if (!header) return false;
+    const moreControl = findHeaderMoreControl(article);
+    const host = findHeaderMoreHost(header, moreControl);
+    const moreSlot = moreControl ? childInHost(host, moreControl) : null;
+    if (moreSlot) {
+      if (badge.parentElement !== host || badge.nextElementSibling !== moreSlot) {
+        host.insertBefore(badge, moreSlot);
+      }
+    } else if (header.lastElementChild !== badge) {
+      // If this X layout has no recognizable More control, place the badge
+      // at the end of the author row; margin-left:auto keeps it top-right.
+      header.appendChild(badge);
+    }
+    return true;
   }
 
   function buildBadge(data, article) {
@@ -1422,16 +1470,7 @@
     indexArticle(article, id);
     const data = getTweetDataForArticle(article, id);
     const badge = buildBadge(data, article);
-    const header = findHeaderRow(article);
-    if (header) {
-      const old = ownNodes(article, '.xee-heat-badge')[0];
-      if (!old || old.parentElement !== header) {
-        const caret = ownNodes(article, '[data-testid="caret"], button[data-slot="xds-menu-trigger"]')[0];
-        if (caret && caret.parentElement === header) header.insertBefore(badge, caret);
-        else if (header.lastElementChild) header.insertBefore(badge, header.lastElementChild);
-        else header.appendChild(badge);
-      }
-    } else {
+    if (!placeHeatBadgeInHeader(article, badge)) {
       // Minimal fallback for X layout experiments where the author header changed.
       const text = ownNodes(article, '[data-testid="tweetText"]')[0];
       if (text?.parentElement && badge.parentElement !== text.parentElement) text.parentElement.insertBefore(badge, text);
@@ -1905,6 +1944,20 @@
     return String(editable?.value ?? editable?.innerText ?? editable?.textContent ?? '').replace(/\u00a0/g, ' ').trim();
   }
 
+  function normalizeReplyContent(value) {
+    return String(value ?? '')
+      .normalize('NFC')
+      .replace(/[\u00a0\u202f]/g, ' ')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function replyEditorMatches(editable, expectedText) {
+    const expected = normalizeReplyContent(expectedText);
+    return Boolean(expected && normalizeReplyContent(replyEditorText(editable)) === expected);
+  }
+
   function isXPrefilledMentionOnly(article, editor) {
     const handle = String(authorHandle(article) || '').replace(/^@/, '').toLocaleLowerCase();
     const text = replyEditorText(editor).replace(/\s+/g, ' ').trim().toLocaleLowerCase();
@@ -1917,8 +1970,8 @@
   }
 
   function replyEditorContains(editable, text) {
-    const normalize = (value) => String(value || '').replace(/\s+/g, ' ').trim();
-    return normalize(replyEditorText(editable)).includes(normalize(text));
+    const expected = normalizeReplyContent(text);
+    return Boolean(expected && normalizeReplyContent(replyEditorText(editable)).includes(expected));
   }
 
   function currentReplyEditor(article, preferredEditor = null) {
@@ -2872,7 +2925,9 @@
 
   function matchesFullReplyGeneratedDraft(flow, editor) {
     const generatedText = String(flow?.generatedReplyText || '').trim();
-    return Boolean(generatedText && replyEditorText(editor) === generatedText);
+    // X's contenteditable may serialize equivalent whitespace differently after
+    // navigation; compare normalized text without accepting changed words.
+    return Boolean(generatedText && replyEditorMatches(editor, generatedText));
   }
 
   function clearFullReplyFlow() {
@@ -3008,8 +3063,7 @@
   }
 
   function publishedOwnReplyMatches(tweetId, replyText) {
-    const normalize = (value) => String(value || '').normalize('NFC').replace(/\s+/g, ' ').trim();
-    const expected = normalize(replyText);
+    const expected = normalizeReplyContent(replyText);
     if (!expected) return [];
     const targetId = String(tweetId);
     const ownHandles = ownHandleSet();
@@ -3018,7 +3072,7 @@
     const considerReply = (id, data, text, handle) => {
       const replyId = String(id || '');
       if (!replyId || seenIds.has(replyId) || replyId === targetId) return;
-      if (normalize(text || data?.text) !== expected || !handle || !ownHandles.has(String(handle).replace(/^@/, '').toLowerCase())) return;
+      if (normalizeReplyContent(text || data?.text) !== expected || !handle || !ownHandles.has(String(handle).replace(/^@/, '').toLowerCase())) return;
       const related = String(data?.replyToTweetId || '') === targetId
         || String(data?.conversationId || '') === targetId;
       if (!related) return;
@@ -3221,7 +3275,7 @@
       }
       if (isGeneratedDraft) {
         // A page reload may rebuild the composer and lose the in-memory marker.
-        // Resume only when its text exactly matches the value persisted by this flow.
+        // Resume only when its normalized text still matches this flow's draft.
         replyText = String(flow.generatedReplyText || '').trim();
       } else {
         if (!clearXPrefilledMention(article, editor)) {
@@ -3245,10 +3299,12 @@
         flow.phase = 'drafting';
         saveFullReplyFlow(flow);
         const insertedEditor = await insertReplyTextReliably(article, replyText, editor, { preserveNonEmpty: true });
-        if (!insertedEditor || !replyEditorContains(insertedEditor, replyText)) {
-          throw new Error('回复框没有接收 AI 回复内容。');
+        if (!insertedEditor || !replyEditorMatches(insertedEditor, replyText)) {
+          throw new Error('回复框没有准确接收 AI 回复内容；为避免误发，自动化已暂停。');
         }
         editor = insertedEditor;
+        replyText = replyEditorText(editor);
+        flow.generatedReplyText = replyText;
         flow.phase = 'drafted';
         saveFullReplyFlow(flow);
       }
@@ -3259,7 +3315,7 @@
         beginFullReplyReturn(flow, { manualReview: true, message: '作者命中屏蔽名单；自动化不会发送，草稿保留在回复框中，请检查。' });
         return false;
       }
-      if (replyEditorText(editor) !== replyText) {
+      if (!replyEditorMatches(editor, replyText)) {
         beginFullReplyReturn(flow, { manualReview: true, message: '回复内容在发送前发生变化；自动化不会发送或覆盖，请检查回复框中的草稿。' });
         return false;
       }
@@ -3271,7 +3327,7 @@
         beginFullReplyReturn(flow, { manualReview: true, message: '作者命中屏蔽名单；自动化不会发送，草稿保留在回复框中，请检查。' });
         return false;
       }
-      if (replyEditorText(editor) !== replyText) {
+      if (!replyEditorMatches(editor, replyText)) {
         beginFullReplyReturn(flow, { manualReview: true, message: '回复内容在发送前发生变化；自动化不会发送或覆盖，请检查回复框中的草稿。' });
         return false;
       }
