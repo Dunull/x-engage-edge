@@ -91,7 +91,7 @@
         <option value="auto">自动回退（Ollama → API → Pollinations）</option>
       </select><small>Grok 使用当前 X 登录会话；首次失败时可先打开 X 的 Grok 页面后重试。</small></label>
       <div class="field-grid">
-        <label class="field"><span>模型</span><input id="ai-model" type="text" placeholder="gemini-2.5-flash"></label>
+        <label class="field"><span>模型</span><input id="ai-model" type="text" placeholder="gemini-3.5-flash-lite"></label>
         <label class="field"><span>候选数量</span><input id="ai-count" type="number" min="1" max="10" step="1"></label>
       </div>
       <label class="field provider-openai"><span>兼容 API Base URL</span><input id="ai-base-url" type="url" placeholder="https://api.openai.com/v1"><small>首次测试自定义域名时，Edge 会询问是否授权访问该 API 主机。</small></label>
@@ -149,13 +149,13 @@
         </div>
       </div>
       <div class="settings-card">
-        <div class="control-row"><div><strong>自动关注</strong><small>只关注当前已显示的匹配用户；不自动搜索或滚动页面</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
+        <div class="control-row"><div><strong>自动关注</strong><small>只关注当前已显示且匹配的蓝 V 用户；不自动搜索或滚动页面</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
         <label class="field"><span>关注用户名包含字符</span><input id="follow-target" type="text" placeholder="例如：开源，AI 产品；San Jose"><small>使用英文或中文逗号、分号分隔；匹配用户显示名称或简介中包含的字符。开启前至少填写一个字符。</small><small class="field-warning" id="follow-target-warning" hidden>请先填写至少一个关注匹配字符。</small></label>
-        <label class="field"><span>关注间隔（秒）</span><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="60"><small>每次关注后等待此间隔；实际延迟会自动按 ±20% 抖动。</small></label>
+        <label class="field"><span>关注间隔（秒）</span><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="0.25"><small>每次关注后等待此间隔；实际延迟会自动按 ±20% 抖动。</small></label>
         <div class="follow-cooldown" id="follow-cooldown" role="status" aria-live="polite" hidden>未触发关注冷却。</div>
       </div>
       <div class="test-result" id="automation-feedback" hidden></div>
-      <p class="safety-note">所有设置会自动保存。自动点赞、自动生成草稿、自动关注（仅当前可见用户）、全自动关注和全自动回复默认关闭。手动 AI 按钮与自动草稿只填入草稿；开启「全自动回复」后会自动发送生成的回复。</p>
+      <p class="safety-note">所有设置会自动保存。自动点赞、自动生成草稿、自动关注（仅当前可见且匹配的蓝 V 用户）、全自动关注和全自动回复默认关闭。手动 AI 按钮与自动草稿只填入草稿；开启「全自动回复」后会自动发送生成的回复。</p>
     </section>
 
     <section class="tab-panel" id="tab-badges">

@@ -1,7 +1,7 @@
 const DEFAULTS = {
   trending: 1000,
   viral: 10000,
-  lowVelocityThreshold: 20,
+  lowVelocityThreshold: 50,
   badgeStyle: 'pill-solid',
   aiProvider: 'x-grok',
   aiModel: 'grok-3-latest',
@@ -34,7 +34,7 @@ const DEFAULTS = {
   humanPauseMaxMs: 18000,
   humanIdleMinMs: 300000,
   humanIdleMaxMs: 600000,
-  followIntervalMs: 60000,
+  followIntervalMs: 250,
   ownHandles: '',
   blockedUserIds: '',
   followTarget: '',
@@ -325,7 +325,7 @@ $('prompt-template').addEventListener('change', () => {
 });
 
 $('ai-provider').addEventListener('change', () => {
-  const modelDefaults = { 'x-grok': 'grok-3-latest', gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', ollama: 'qwen2.5:3b', pollinations: 'openai', auto: 'gpt-4o-mini' };
+  const modelDefaults = { 'x-grok': 'grok-3-latest', gemini: 'gemini-3.5-flash-lite', openai: 'gpt-4o-mini', ollama: 'qwen2.5:3b', pollinations: 'openai', auto: 'gpt-4o-mini' };
   if (new Set(Object.values(modelDefaults)).has($('ai-model').value.trim())) $('ai-model').value = modelDefaults[$('ai-provider').value] || '';
   updateProviderFields();
 });
@@ -337,7 +337,7 @@ function updateProviderFields() {
   const temporaryChatField = $('temporary-chat-field');
   if (temporaryChatField) temporaryChatField.style.display = provider === 'x-grok' ? 'flex' : 'none';
   const model = $('ai-model');
-  const placeholders = { 'x-grok': 'grok-3-latest', gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', ollama: '由 Ollama 模型决定', pollinations: 'openai', auto: '服务商默认模型' };
+  const placeholders = { 'x-grok': 'grok-3-latest', gemini: 'gemini-3.5-flash-lite', openai: 'gpt-4o-mini', ollama: '由 Ollama 模型决定', pollinations: 'openai', auto: '服务商默认模型' };
   model.placeholder = placeholders[provider] || '';
 }
 
@@ -511,7 +511,7 @@ function buildAutomationPatch() {
     humanIdleMaxMs: Math.max(10, seconds('human-idle-max', 600000)),
     autoFollow: $('auto-follow').checked,
     followTarget: $('follow-target').value.trim(),
-    followIntervalMs: Math.max(10, Math.min(3600000, seconds('follow-interval', 60000))),
+    followIntervalMs: Math.max(10, Math.min(3600000, seconds('follow-interval', 250))),
   };
 }
 
@@ -521,7 +521,7 @@ function buildBadgePatch() {
     return Number.isFinite(value) && value > 0 ? value : fallback;
   };
   const rawLowVelocity = $('low-velocity-threshold').value.trim();
-  const lowVelocityValue = rawLowVelocity === '' ? 20 : Number(rawLowVelocity);
+  const lowVelocityValue = rawLowVelocity === '' ? 50 : Number(rawLowVelocity);
   return {
     themeMode: $('theme-mode').value,
     uiFontScale: normalizedFontScale($('font-scale').value),
@@ -529,7 +529,7 @@ function buildBadgePatch() {
     leaderboardCount: Math.max(5, Math.min(20, Number($('leaderboard-count').value) || 10)),
     trending: Math.max(1, number('trending-threshold', 1000)),
     viral: Math.max(1, number('viral-threshold', 10000)),
-    lowVelocityThreshold: Math.max(0, Number.isFinite(lowVelocityValue) ? lowVelocityValue : 20),
+    lowVelocityThreshold: Math.max(0, Number.isFinite(lowVelocityValue) ? lowVelocityValue : 50),
     badgeStyle: $('badge-style').value,
   };
 }
@@ -662,10 +662,17 @@ async function togglePageAutomation(feature, button) {
   try {
     const tab = await activeTab();
     if (!isXPage(tab) || !tab.id) throw new Error('请先在当前标签页打开 X。');
-    if (tab.id !== pageAutomationTabId || !pageAutomationAvailable) {
-      await refreshPageAutomationStatus(tab);
-    }
+    await refreshPageAutomationStatus(tab);
     if (!pageAutomationAvailable) throw new Error('当前 X 页面尚未就绪，请刷新页面后重试。');
+    if (feature === 'autoFollowFull' && !pageAutomationStatus.autoFollowFull) {
+      const targetInput = $('follow-target');
+      const targetValue = targetInput ? targetInput.value : settings.followTarget;
+      if (!hasFollowTargets(targetValue)) {
+        $('follow-target-warning').hidden = false;
+        showOverviewFeedback('请先在“自动化”设置中填写至少一个关注匹配字符，再启用全自动关注。', 'error');
+        return;
+      }
+    }
     const response = await chrome.tabs.sendMessage(tab.id, { type: 'XEE_PAGE_AUTOMATION_TOGGLE', feature });
     if (!response?.ok) throw new Error(response?.error || `${label}操作失败。`);
     if (pageAutomationTabId === tab.id) {
