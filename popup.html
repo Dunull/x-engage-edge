@@ -31,7 +31,7 @@
       <section class="settings-card overview-automation-card" aria-label="全自动操作">
         <span class="card-title">全自动操作</span>
         <div class="control-row">
-          <div><strong>全自动关注</strong><small>按名称或简介匹配关注目标，并自动搜索更多结果；只在当前标签页运行。</small></div>
+          <div><strong>全自动关注</strong><small>自动搜索匹配用户；仅关注或回关带蓝 V 的账号，只在当前标签页运行。</small></div>
           <button class="button button-secondary page-automation-toggle" id="auto-follow-full" type="button" aria-label="当前标签页全自动关注" aria-pressed="false" disabled>启用</button>
         </div>
         <div class="control-row">
@@ -72,6 +72,12 @@
           <div class="overview-status-row"><span>界面主题</span><strong id="overview-theme">跟随系统</strong></div>
         </div>
       </section>
+      <section class="settings-card overview-observability" aria-label="运行日志与诊断">
+        <span class="card-title">运行日志与诊断</span>
+        <button id="view-logs" class="button button-secondary full-width">查看运行日志</button>
+        <section class="logs-panel" id="logs-panel" hidden><div class="logs-title"><strong>运行日志</strong><button id="close-logs" class="text-button">收起</button></div><pre id="logs-content">暂无日志</pre></section>
+        <details class="diagnostics"><summary>最近一次请求 / 响应</summary><div><strong>请求</strong><pre id="last-request">尚无记录</pre></div><div><strong>响应</strong><pre id="last-response">尚无记录</pre></div></details>
+      </section>
     </section>
 
     <section class="tab-panel" id="tab-ai">
@@ -96,7 +102,6 @@
       <label class="field"><span>回复模板</span><select id="prompt-template"></select><textarea id="prompt-text" rows="5" spellcheck="false"></textarea><small>使用「[推文内容]」作为帖子正文占位符；Grok 模式下会请求多条候选。</small></label>
       <div class="button-row ai-actions"><button class="button button-secondary" id="test-ai">测试连接</button></div>
       <div class="test-result" id="test-result" hidden></div>
-      <details class="diagnostics"><summary>最近一次请求 / 响应</summary><div><strong>请求</strong><pre id="last-request">尚无记录</pre></div><div><strong>响应</strong><pre id="last-response">尚无记录</pre></div></details>
     </section>
 
     <section class="tab-panel" id="tab-automation">
@@ -150,8 +155,6 @@
         <div class="follow-cooldown" id="follow-cooldown" role="status" aria-live="polite" hidden>未触发关注冷却。</div>
       </div>
       <div class="test-result" id="automation-feedback" hidden></div>
-      <button id="view-logs" class="button button-secondary full-width">查看运行日志</button>
-      <section class="logs-panel" id="logs-panel" hidden><div class="logs-title"><strong>运行日志</strong><button id="close-logs" class="text-button">收起</button></div><pre id="logs-content">暂无日志</pre></section>
       <p class="safety-note">所有设置会自动保存。自动点赞、自动生成草稿、自动关注（仅当前可见用户）、全自动关注和全自动回复默认关闭。手动 AI 按钮与自动草稿只填入草稿；开启「全自动回复」后会自动发送生成的回复。</p>
     </section>
 

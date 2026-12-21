@@ -91,6 +91,10 @@
   const fullReplySkipped = new Set();
   const blockedAutomationSkipLogged = new Set();
   let activeFullAutoReplyId = '';
+  let automationStatusEl = null;
+  let followAutomationStatusNotice = '';
+  let followAutomationStatusNoticeUntil = 0;
+  const unverifiedFollowSkipLogged = new Set();
 
   function bridgeSend(type, payload = {}) {
     try { window.postMessage({ __xee: true, type, ...payload }, '*'); } catch (_) {}
@@ -128,6 +132,7 @@
         saveFullReplyFlow(flow);
       }
     }
+    updateAutomationStatus();
     if (pageAutomation.autoReplyFull || pageAutomation.autoFollowFull) void automationTick();
   }
 
@@ -1923,6 +1928,124 @@
     toast.__xeeTimer = setTimeout(() => toast.classList.remove('xee-toast-visible'), 2600);
   }
 
+  function createAutomationStatusRow(feature, label) {
+    const row = document.createElement('div');
+    row.className = 'xee-automation-status__row';
+    row.dataset.xeeFeature = feature;
+    const dot = document.createElement('span');
+    dot.className = 'xee-automation-status__dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const copy = document.createElement('span');
+    copy.className = 'xee-automation-status__copy';
+    const title = document.createElement('strong');
+    title.textContent = label;
+    const detail = document.createElement('span');
+    detail.className = 'xee-automation-status__detail';
+    copy.append(title, detail);
+    row.append(dot, copy);
+    return row;
+  }
+
+  function ensureAutomationStatusPanel() {
+    if (automationStatusEl?.isConnected) return automationStatusEl;
+    if (!document.body) return null;
+    automationStatusEl = document.createElement('aside');
+    automationStatusEl.className = 'xee-automation-status';
+    automationStatusEl.setAttribute('role', 'status');
+    automationStatusEl.setAttribute('aria-live', 'polite');
+    automationStatusEl.setAttribute('aria-label', '当前标签页自动化运行状态');
+    const heading = document.createElement('strong');
+    heading.className = 'xee-automation-status__heading';
+    heading.textContent = '自动化状态';
+    automationStatusEl.append(
+      heading,
+      createAutomationStatusRow('follow', '全自动关注'),
+      createAutomationStatusRow('reply', '全自动回复'),
+    );
+    document.body.appendChild(automationStatusEl);
+    return automationStatusEl;
+  }
+
+  function followAutomationStatusText() {
+    if (followAutomationStatusNotice && Date.now() < followAutomationStatusNoticeUntil) {
+      return followAutomationStatusNotice;
+    }
+    const targets = configuredFollowTargets();
+    if (!targets.length) return '请先在自动化设置中填写关注匹配字符。';
+    const cooldown = followCooldownRemainingMs();
+    if (cooldown > 0) return `平台冷却中，约 ${Math.ceil(cooldown / 1000)} 秒后继续。`;
+    const flow = readFollowFlow();
+    if (flow?.activeTerm) {
+      return `正在搜索「${flow.activeTerm}」并检查蓝 V 用户 · 已滚动 ${Number(flow.scrollAttempts) || 0} 次。`;
+    }
+    if (flow?.complete) return '本轮匹配目标搜索已完成。';
+    const waitMs = Math.max(0, nextVisibleFollowAt - Date.now());
+    if (waitMs > 0) return `关注间隔中，约 ${Math.ceil(waitMs / 1000)} 秒后继续。`;
+    return '正在扫描匹配用户；仅对蓝 V 账号关注或回关。';
+  }
+
+  function fullReplyAutomationStatus(flow) {
+    const phase = String(flow?.phase || '');
+    const tweetId = flow?.tweetId ? `（帖子 ${flow.tweetId}）` : '';
+    const phaseText = {
+      opening: `正在打开待处理帖子${tweetId}。`,
+      collecting: `正在读取帖子和评论${tweetId}。`,
+      'preparing-reply': `正在生成 AI 回复${tweetId}。`,
+      drafting: `正在填入回复框${tweetId}。`,
+      drafted: `正在校验回复并准备发送${tweetId}。`,
+      submitting: `正在发送回复${tweetId}。`,
+      returning: '回复流程已结束，正在返回时间线。',
+      'manual-review': `已暂停，需要手动检查：${String(flow?.lastError || '请检查当前帖子和回复框。')}`,
+    };
+    if (phaseText[phase]) return phaseText[phase];
+    return isHomeTimelineRoute()
+      ? '正在扫描时间线，寻找符合条件的帖子。'
+      : '等待返回时间线或恢复当前回复流程。';
+  }
+
+  function updateAutomationStatus() {
+    if (!document.body) return;
+    const replyFlow = readFullReplyFlow();
+    const showFollow = pageAutomation.autoFollowFull;
+    const showReply = pageAutomation.autoReplyFull
+      || ['returning', 'submitting', 'manual-review'].includes(String(replyFlow?.phase || ''));
+    if (!showFollow && !showReply) {
+      automationStatusEl?.remove();
+      automationStatusEl = null;
+      return;
+    }
+
+    const panel = ensureAutomationStatusPanel();
+    if (!panel) return;
+    const followRow = panel.querySelector('[data-xee-feature="follow"]');
+    const replyRow = panel.querySelector('[data-xee-feature="reply"]');
+    followRow.hidden = !showFollow;
+    replyRow.hidden = !showReply;
+    if (showFollow) {
+      const cooldown = followCooldownRemainingMs() > 0;
+      followRow.dataset.state = cooldown ? 'paused' : 'active';
+      followRow.querySelector('.xee-automation-status__detail').textContent = followAutomationStatusText();
+    }
+    if (showReply) {
+      const paused = replyFlow?.phase === 'manual-review';
+      replyRow.dataset.state = paused ? 'paused' : 'active';
+      replyRow.querySelector('.xee-automation-status__detail').textContent = fullReplyAutomationStatus(replyFlow);
+    }
+  }
+
+  function setFollowAutomationStatusNotice(message, durationMs = 5000) {
+    followAutomationStatusNotice = String(message || '');
+    followAutomationStatusNoticeUntil = Date.now() + Math.max(0, Number(durationMs) || 0);
+    updateAutomationStatus();
+  }
+
+  function logUnverifiedFollowSkip(term, handle) {
+    const key = `${term}\u001f${handle}`;
+    if (unverifiedFollowSkipLogged.has(key)) return;
+    unverifiedFollowSkipLogged.add(key);
+    bridgeSend('XEE_LOG', { line: `未检测到用户 @${handle} 的蓝色认证标记，自动关注已跳过。` });
+  }
+
   function jitterDelay(ms) {
     const delay = Math.max(0, Number(ms) || 0);
     return delay ? Math.max(10, Math.round(delay * (0.8 + Math.random() * 0.4))) : 0;
@@ -1969,11 +2092,6 @@
     return clearReplyEditor(editor);
   }
 
-  function replyEditorContains(editable, text) {
-    const expected = normalizeReplyContent(text);
-    return Boolean(expected && normalizeReplyContent(replyEditorText(editable)).includes(expected));
-  }
-
   function currentReplyEditor(article, preferredEditor = null) {
     if (preferredEditor?.isConnected && editorVisible(preferredEditor)
       && replyComposerBelongsTo(article, preferredEditor)) return preferredEditor;
@@ -1990,14 +2108,14 @@
         await wait(160 + attempt * 120);
         continue;
       }
-      if (replyEditorContains(editor, value)) return editor;
+      if (replyEditorMatches(editor, value)) return editor;
       if (preserveNonEmpty && replyEditorText(editor)) {
         if (!isXPrefilledMentionOnly(article, editor) || !clearXPrefilledMention(article, editor)) return null;
       }
       if (insertTextIntoReply(editor, value)) {
         await wait(160 + attempt * 120);
         const current = currentReplyEditor(article, editor);
-        if (current && replyEditorContains(current, value)) return current;
+        if (current && replyEditorMatches(current, value)) return current;
       }
     }
     return null;
@@ -2017,45 +2135,59 @@
     if (!editable || !String(text || '').trim()) return false;
     const value = String(text).trim();
     editable.focus();
+    const dispatchInput = () => editable.dispatchEvent(new InputEvent('input', {
+      bubbles: true,
+      inputType: 'insertText',
+      data: value,
+    }));
+    const runAndObserveInput = (operation) => {
+      let inputObserved = false;
+      const onInput = () => { inputObserved = true; };
+      editable.addEventListener('input', onInput, true);
+      try { operation(); } catch (_) {}
+      finally { editable.removeEventListener('input', onInput, true); }
+      return inputObserved;
+    };
+
     if (editable instanceof HTMLTextAreaElement || editable instanceof HTMLInputElement) {
       const proto = editable instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
       if (setter) setter.call(editable, value); else editable.value = value;
-      editable.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+      dispatchInput();
       editable.dispatchEvent(new Event('change', { bubbles: true }));
-      return replyEditorContains(editable, value);
+      return replyEditorMatches(editable, value);
     }
 
-    // X's React composer listens for the native editing input event. A synthetic
-    // paste event can be accepted by dispatchEvent without changing the editor,
-    // so use execCommand first and verify the resulting text before continuing.
+    // execCommand performs a real edit and normally emits its own input event.
+    // Only synthesize one if the browser changed the editor without emitting it;
+    // dispatching a second insertText event can make X render the reply twice.
     selectReplyEditorContents(editable);
-    try { document.execCommand('insertText', false, value); } catch (_) {}
-    if (replyEditorContains(editable, value)) {
-      editable.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+    const commandEmittedInput = runAndObserveInput(() => document.execCommand('insertText', false, value));
+    if (replyEditorMatches(editable, value)) {
+      if (!commandEmittedInput) dispatchInput();
       return true;
     }
 
     selectReplyEditorContents(editable);
-    try {
+    const pasteEmittedInput = runAndObserveInput(() => {
       const transfer = new DataTransfer();
       transfer.setData('text/plain', value);
       transfer.setData('text/html', value);
       editable.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }));
-    } catch (_) {}
-    if (replyEditorContains(editable, value)) {
-      editable.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+    });
+    if (replyEditorMatches(editable, value)) {
+      if (!pasteEmittedInput) dispatchInput();
       return true;
     }
 
     // Last-resort DOM update for X composer variants that reject execCommand.
-    // Dispatching input lets React reconcile the controlled contenteditable.
+    // Dispatching one input event lets React reconcile the controlled contenteditable.
     try {
       editable.textContent = value;
-      editable.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+      dispatchInput();
       editable.dispatchEvent(new Event('change', { bubbles: true }));
     } catch (_) { return false; }
-    return replyEditorContains(editable, value);
+    return replyEditorMatches(editable, value);
   }
 
   function clearReplyEditor(editable) {
@@ -2099,7 +2231,7 @@
     }
     if (!editor) throw new Error('X 回复框打开超时。');
     const insertedEditor = await insertReplyTextReliably(article, text, editor);
-    if (!insertedEditor || !replyEditorContains(insertedEditor, text)) {
+    if (!insertedEditor || !replyEditorMatches(insertedEditor, text)) {
       throw new Error('X 回复框未接收候选内容，请手动粘贴后发送。');
     }
     insertedEditor.focus();
@@ -2389,7 +2521,7 @@
         return false;
       }
       const insertedEditor = await insertReplyTextReliably(article, candidate, liveEditor, { preserveNonEmpty: true });
-      if (!insertedEditor || !replyEditorContains(insertedEditor, candidate)) {
+      if (!insertedEditor || !replyEditorMatches(insertedEditor, candidate)) {
         throw new Error('回复框没有接收 AI 草稿，请手动使用 AI 按钮重试。');
       }
       if (insertedEditor !== latestEditor) {
@@ -2921,6 +3053,7 @@
 
   function saveFullReplyFlow(flow) {
     try { sessionStorage.setItem(FULL_REPLY_FLOW_STORAGE_KEY, JSON.stringify(flow)); } catch (_) {}
+    updateAutomationStatus();
   }
 
   function matchesFullReplyGeneratedDraft(flow, editor) {
@@ -2932,6 +3065,7 @@
 
   function clearFullReplyFlow() {
     try { sessionStorage.removeItem(FULL_REPLY_FLOW_STORAGE_KEY); } catch (_) {}
+    updateAutomationStatus();
   }
 
   function fullReplyVisitedSet() {
@@ -3500,10 +3634,12 @@
 
   function saveFollowFlow(flow) {
     try { sessionStorage.setItem(FOLLOW_FLOW_STORAGE_KEY, JSON.stringify(flow)); } catch (_) {}
+    updateAutomationStatus();
   }
 
   function clearFollowFlow() {
     try { sessionStorage.removeItem(FOLLOW_FLOW_STORAGE_KEY); } catch (_) {}
+    updateAutomationStatus();
   }
 
   function followButtonIsAlreadyHandled(button) {
@@ -3518,10 +3654,16 @@
   function isFollowControl(button) {
     if (!button) return false;
     const testId = String(button.getAttribute('data-testid') || '').trim();
-    if (/(?:^|[-_:/.])(?:unfollow|following|follow|requested|pending)(?:[-_:/.]*button)?(?:[-_:/.]|$)/i.test(testId)) return true;
+    if (/(?:^|[-_:/.])(?:unfollow|following|follow(?:[-_]?back)?|requested|pending)(?:[-_:/.]*button)?(?:[-_:/.]|$)/i.test(testId)) return true;
     const label = `${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''} ${button.textContent || ''}`
       .replace(/\s+/g, ' ').trim();
-    return /^(?:follow|unfollow|following|requested|pending|关注|關注|已关注|已關注|关注中|關注中|正在关注|正在關注|待处理|待處理|フォロー|팔로우)(?:\s|$|@)/i.test(label);
+    return /^(?:follow(?:\s+back)?|unfollow|following|requested|pending|回关|回關|关注|關注|已关注|已關注|关注中|關注中|正在关注|正在關注|待处理|待處理|フォロー(?:バック)?|팔로우(?:백)?)(?:\s|$|@)/i.test(label);
+  }
+
+  function isFollowBackControl(button) {
+    if (!button) return false;
+    const label = `${button.getAttribute('data-testid') || ''} ${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''} ${button.textContent || ''}`;
+    return /follow[\s_-]*back|回关|回關|フォローバック|팔로우백/i.test(label);
   }
 
   function followButtonForUserCard(container) {
@@ -3560,6 +3702,72 @@
     return Array.from(new Set(profileLinksForUserCard(container)
       .map((link) => handleFromProfileHref(link.getAttribute('href') || ''))
       .filter(Boolean)));
+  }
+
+  function isXBlueColor(value) {
+    const color = String(value || '').trim().toLowerCase();
+    let red;
+    let green;
+    let blue;
+    const hex = color.match(/^#([\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i);
+    if (hex) {
+      let digits = hex[1];
+      if (digits.length === 3 || digits.length === 4) digits = digits.slice(0, 3).split('').map((part) => part + part).join('');
+      red = parseInt(digits.slice(0, 2), 16);
+      green = parseInt(digits.slice(2, 4), 16);
+      blue = parseInt(digits.slice(4, 6), 16);
+    } else {
+      const rgb = color.match(/^rgba?\(\s*(\d+(?:\.\d+)?)\s*[, ]\s*(\d+(?:\.\d+)?)\s*[, ]\s*(\d+(?:\.\d+)?)/i);
+      if (!rgb) return false;
+      red = Number(rgb[1]);
+      green = Number(rgb[2]);
+      blue = Number(rgb[3]);
+    }
+    const max = Math.max(red, green, blue);
+    const min = Math.min(red, green, blue);
+    const delta = max - min;
+    if (!delta || blue < 135) return false;
+    let hue;
+    if (max === red) hue = 60 * (((green - blue) / delta) % 6);
+    else if (max === green) hue = 60 * ((blue - red) / delta + 2);
+    else hue = 60 * ((red - green) / delta + 4);
+    if (hue < 0) hue += 360;
+    return hue >= 190 && hue <= 225 && delta / max >= 0.35;
+  }
+
+  function userCardHasBlueVerification(container) {
+    const regions = userNameRegions(container);
+    const selector = '[data-testid*="verified" i], svg[aria-label], [aria-label*="verified" i], [aria-label*="认证" i], [aria-label*="認證" i], [aria-label*="验证" i], [aria-label*="驗證" i], [title*="verified" i], [title*="认证" i], [title*="認證" i], [title*="验证" i], [title*="驗證" i]';
+    const candidates = regions.flatMap((region) => [
+      ...(region.matches?.(selector) ? [region] : []),
+      ...Array.from(region.querySelectorAll(selector)),
+    ]);
+    for (const candidate of candidates) {
+      const signal = [
+        candidate.getAttribute('data-testid'),
+        candidate.getAttribute('aria-label'),
+        candidate.getAttribute('title'),
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (!/(?:verified|verification|认证|認證|验证|驗證)/i.test(signal)) continue;
+      if (/(?:organization|government|机构|機構|組織|政府)/i.test(signal)) continue;
+      const colorNodes = [candidate, ...Array.from(candidate.querySelectorAll('svg, path'))];
+      for (const node of colorNodes) {
+        let style = null;
+        try { style = window.getComputedStyle?.(node) || null; } catch (_) {}
+        const colors = [
+          style?.color,
+          style?.fill,
+          style?.stroke,
+          node.getAttribute?.('fill'),
+          node.getAttribute?.('stroke'),
+          node.style?.color,
+          node.style?.fill,
+          node.style?.stroke,
+        ];
+        if (colors.some(isXBlueColor)) return true;
+      }
+    }
+    return false;
   }
 
   function collectUserSearchCards() {
@@ -3630,7 +3838,7 @@
     return '';
   }
 
-  async function clickFollowButton(result) {
+  async function clickFollowButton(result, { requireBlue = false } = {}) {
     const handle = String(result?.handle || '');
     const notConfirmed = { confirmed: false, clicked: false };
     if (!handle || (await syncFollowCooldownStatus()) > 0) return notConfirmed;
@@ -3639,10 +3847,14 @@
     // to this user immediately before clicking.
     const liveCard = currentFollowCardForHandle(handle, result?.container);
     if (!liveCard || !userHandlesIn(liveCard.container).includes(handle)) return notConfirmed;
+    if ((requireBlue || pageAutomation.autoFollowFull) && !userCardHasBlueVerification(liveCard.container)) {
+      return { ...notConfirmed, skipped: 'unverified' };
+    }
     let button = followButtonForUserCard(liveCard.container);
     if (!button || !isVisible(button)) return notConfirmed;
     if (followButtonIsAlreadyHandled(button)) return { confirmed: true, clicked: false };
     if (!followButtonCanBeClicked(button)) return notConfirmed;
+    const action = isFollowBackControl(button) ? '回关' : '关注';
 
     const context = { expiresAt: Date.now() + 20000, handle, status: 'pending', rateLimited: false };
     activeFollowRateContext = context;
@@ -3659,7 +3871,7 @@
       const updatedButton = followButtonForUserCard(currentCard?.container);
       if (followButtonIsAlreadyHandled(updatedButton)) {
         context.status = 'confirmed';
-        return { confirmed: true, clicked: true };
+        return { confirmed: true, clicked: true, action };
       }
       button = updatedButton || button;
       if (context.rateLimited) return notConfirmed;
@@ -3714,25 +3926,41 @@
         continue;
       }
       if (!followButtonCanBeClicked(button)) continue;
+      const requireBlue = pageAutomation.autoFollowFull;
+      if (requireBlue && !userCardHasBlueVerification(result.container)) {
+        logUnverifiedFollowSkip(term, result.handle);
+        continue;
+      }
       if (Date.now() < (visibleFollowRetryAt.get(key) || 0)) continue;
 
-      const followResult = await clickFollowButton(result);
+      const action = isFollowBackControl(button) ? '回关' : '关注';
+      setFollowAutomationStatusNotice(`正在${action}${requireBlue ? '蓝 V 用户 ' : '用户 '}@${result.handle}…`, 12000);
+      const followResult = await clickFollowButton(result, { requireBlue });
+      if (followResult.skipped === 'unverified') {
+        logUnverifiedFollowSkip(term, result.handle);
+        setFollowAutomationStatusNotice(`未检测到蓝 V，已跳过 @${result.handle}。`, 5000);
+        continue;
+      }
       if (!followResult.confirmed) {
         if (followCooldownRemainingMs() > 0) {
           nextVisibleFollowAt = Math.max(nextVisibleFollowAt, followCooldownUntil);
+          setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停。', 5000);
           return true;
         }
         visibleFollowRetryAt.set(key, Date.now() + 3000);
-        bridgeSend('XEE_LOG', { line: `匹配用户 @${result.handle} 的关注按钮未确认成功，将在重试间隔后再试。` });
+        setFollowAutomationStatusNotice(`暂未确认对 @${result.handle} 的操作，将稍后重试。`, 5000);
+        bridgeSend('XEE_LOG', { line: `匹配用户 @${result.handle} 的${action}按钮未确认成功，将在重试间隔后再试。` });
         return true;
       }
       visibleFollowProcessed.add(key);
       visibleFollowRetryAt.delete(key);
       if (followResult.clicked) {
         nextVisibleFollowAt = Date.now() + followIntervalDelay();
-        bridgeSend('XEE_LOG', { line: `已确认关注可见匹配用户 @${result.handle}（匹配字符「${term}」）。` });
+        const confirmedAction = followResult.action || action;
+        setFollowAutomationStatusNotice(`已${confirmedAction}${requireBlue ? '蓝 V 用户 ' : '用户 '}@${result.handle}。`, 6500);
+        bridgeSend('XEE_LOG', { line: `已确认${confirmedAction}可见匹配用户 @${result.handle}（匹配字符「${term}」）。` });
         await recordConfirmedFollow(result.handle).catch((error) => {
-          bridgeSend('XEE_LOG', { line: `已确认关注 @${result.handle}，但今日关注统计更新失败：${error.message || String(error)}` });
+          bridgeSend('XEE_LOG', { line: `已确认${confirmedAction} @${result.handle}，但今日关注统计更新失败：${error.message || String(error)}` });
         });
         await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() });
       } else {
@@ -3875,17 +4103,30 @@
         recordsChanged = true;
         continue;
       }
+      if (!userCardHasBlueVerification(result.container)) {
+        logUnverifiedFollowSkip(term, result.handle);
+        continue;
+      }
       if (!isVisible(result.container) || !isVisible(button) || !followButtonCanBeClicked(button)) continue;
-      const followResult = await clickFollowButton(result);
+      const action = isFollowBackControl(button) ? '回关' : '关注';
+      setFollowAutomationStatusNotice(`正在${action}蓝 V 用户 @${result.handle}…`, 12000);
+      const followResult = await clickFollowButton(result, { requireBlue: true });
+      if (followResult.skipped === 'unverified') {
+        logUnverifiedFollowSkip(term, result.handle);
+        setFollowAutomationStatusNotice(`未检测到蓝 V，已跳过 @${result.handle}。`, 5000);
+        continue;
+      }
       if (!followResult.confirmed) {
         if (followCooldownRemainingMs() > 0) {
           flow.nextAllowedAt = Math.max(Date.now() + followCooldownRemainingMs(), Number(flow.nextAllowedAt) || 0);
           saveFollowFlow(flow);
+          setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停。', 5000);
           return;
         }
         flow.nextAllowedAt = Date.now() + 1800;
         saveFollowFlow(flow);
-        bridgeSend('XEE_LOG', { line: `匹配用户 @${result.handle} 的关注按钮未确认成功，将稍后重试。` });
+        setFollowAutomationStatusNotice(`暂未确认对 @${result.handle} 的操作，将稍后重试。`, 5000);
+        bridgeSend('XEE_LOG', { line: `匹配用户 @${result.handle} 的${action}按钮未确认成功，将稍后重试。` });
         return;
       }
       markFollowAccountProcessed(flow, term, result.handle);
@@ -3900,10 +4141,12 @@
       }
       saveFollowFlow(flow);
       if (followResult.clicked) {
+        const confirmedAction = followResult.action || action;
+        setFollowAutomationStatusNotice(`已${confirmedAction}蓝 V 用户 @${result.handle}。`, 6500);
         await recordConfirmedFollow(result.handle).catch((error) => {
-          bridgeSend('XEE_LOG', { line: `已确认关注 @${result.handle}，但今日关注统计更新失败：${error.message || String(error)}` });
+          bridgeSend('XEE_LOG', { line: `已确认${confirmedAction} @${result.handle}，但今日关注统计更新失败：${error.message || String(error)}` });
         });
-        bridgeSend('XEE_LOG', { line: `已确认关注匹配用户 @${result.handle}（匹配字符「${term}」）。` });
+        bridgeSend('XEE_LOG', { line: `已确认${confirmedAction}蓝 V 匹配用户 @${result.handle}（匹配字符「${term}」）。` });
         await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() });
       } else {
         bridgeSend('XEE_LOG', { line: `匹配用户 @${result.handle} 已处于关注状态，未重复操作。` });
@@ -3916,7 +4159,8 @@
     }
 
     const latestProcessed = processedAccountsForTerm(flow, term);
-    const pendingMatches = matches.filter((result) => !latestProcessed.has(result.handle));
+    const pendingMatches = matches.filter((result) => !latestProcessed.has(result.handle)
+      && userCardHasBlueVerification(result.container));
     const startedAt = Number(flow.searchStartedAt) || Date.now();
     // Keep loading search results when no visible Follow control was handled.
     // In particular, a matching name/bio may include punctuation and its card
@@ -3972,6 +4216,7 @@
   }
 
   async function automationTick() {
+    updateAutomationStatus();
     if (automationRunning || !document.body) return;
     const followFlow = readFollowFlow();
     if (followFlow?.activeTerm && location.pathname === '/search') {
@@ -4031,6 +4276,7 @@
     if (automationTimer) clearInterval(automationTimer);
     automationTimer = setInterval(automationTick, automationTickIntervalMs());
     refreshStatus();
+    updateAutomationStatus();
   }
 
   async function runActivePost() {
@@ -4058,7 +4304,7 @@
 
   // --- Observer / init ----------------------------------------------------
   const ARTICLE_SELECTOR = 'article[data-testid="tweet"], article';
-  const OWN_EXTENSION_SELECTOR = '.xee-heat-badge, [data-xee-ai-action], [data-xee-ai-button], [data-xee-views-action], [data-xee-views-link], .xee-ai-panel, .xee-leaderboard, .xee-toast';
+  const OWN_EXTENSION_SELECTOR = '.xee-heat-badge, [data-xee-ai-action], [data-xee-ai-button], [data-xee-views-action], [data-xee-views-link], .xee-ai-panel, .xee-leaderboard, .xee-toast, .xee-automation-status';
 
   function isExtensionMutationNode(node) {
     const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;

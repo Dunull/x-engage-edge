@@ -136,6 +136,7 @@ input::placeholder, textarea::placeholder { color: #b5afb9; }
 .app-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; padding: 11px 17px 7px; border-top: 1px solid var(--line); color: #a09aa4; font-size: var(--xee-font-size-9px, 10.8px); }
 .app-footer b { margin-left: 4px; color: #817a86; font-weight: 650; }
 .logs-panel { margin: 0 15px 12px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.overview-observability .logs-panel { margin: 8px 0 0; }
 .logs-title { display: flex; justify-content: space-between; align-items: center; color: #554e5b; font-size: var(--xee-font-size-10px, 12px); }
 .logs-panel pre { max-height: 160px; overflow: auto; margin: 7px 0 0; color: #716a76; font: var(--xee-font-size-9px, 10.8px)/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; }
 [hidden] { display: none !important; }
