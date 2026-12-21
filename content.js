@@ -103,6 +103,8 @@
   let automationStatusEl = null;
   let followAutomationStatusNotice = '';
   let followAutomationStatusNoticeUntil = 0;
+  // 记录提示属于哪个流程（follow / relation），避免两个状态行互相串显示。
+  let automationStatusNoticeScope = '';
   const followSkipLogged = new Set();
   const recentCreatedTweetIds = new Map();
 
@@ -2229,7 +2231,8 @@
   }
 
   function followAutomationStatusText() {
-    if (followAutomationStatusNotice && Date.now() < followAutomationStatusNoticeUntil) {
+    if (automationStatusNoticeScope === 'follow'
+      && followAutomationStatusNotice && Date.now() < followAutomationStatusNoticeUntil) {
       return followAutomationStatusNotice;
     }
     const cooldown = followCooldownRemainingMs();
@@ -2304,16 +2307,26 @@
     }
     if (showRelation) {
       const phase = String(relationFlowState?.phase || '');
-      const paused = followCooldownRemainingMs() > 0 || phase === 'error';
+      const paused = (relationFlowUsesFollowCooldown(relationFlowState) && followCooldownRemainingMs() > 0)
+        || phase === 'error';
       relationRow.dataset.state = paused ? 'paused' : 'active';
       relationRow.querySelector('.xee-automation-status__detail').textContent = relationAutomationStatusText(relationFlowState);
     }
   }
 
-  function setFollowAutomationStatusNotice(message, durationMs = 5000) {
+  function setAutomationStatusNotice(scope, message, durationMs = 5000) {
     followAutomationStatusNotice = String(message || '');
     followAutomationStatusNoticeUntil = Date.now() + Math.max(0, Number(durationMs) || 0);
+    automationStatusNoticeScope = scope;
     updateAutomationStatus();
+  }
+
+  function setFollowAutomationStatusNotice(message, durationMs = 5000) {
+    setAutomationStatusNotice('follow', message, durationMs);
+  }
+
+  function setRelationAutomationStatusNotice(message, durationMs = 5000) {
+    setAutomationStatusNotice('relation', message, durationMs);
   }
 
   function logFollowSkip(handle, reason = '不符合筛选条件') {
@@ -4846,10 +4859,17 @@
     return { candidates, cardCount: cards.length };
   }
 
+  function isSidebarCard(node) {
+    return Boolean(node?.closest?.('aside, nav, [role="complementary"], [data-testid="sidebarColumn"], [data-testid="SideNav_AccountSwitcher_Button"]'));
+  }
+
   function findUserCardContainerOnPage(handle) {
     const normalized = validHandle(handle);
     if (!normalized) return null;
-    const cards = collectUserSearchCards().filter((result) => result.handle === normalized);
+    // 侧边栏「推荐关注」等区域的卡片不属于关系列表；如果把它当成目标，
+    // scrollIntoView 会把页面突然拉回顶部，所以直接排除。
+    const cards = collectUserSearchCards()
+      .filter((result) => result.handle === normalized && !isSidebarCard(result.container));
     if (!cards.length) return null;
     // 虚拟列表里同一个账号可能同时存在多份卡片（旧位置残留 + 新渲染）。
     // 优先返回可视区域内且带有可点击关注/取关按钮的那一份。
@@ -5148,6 +5168,15 @@
     return Boolean(profile?.verified) && !/organization|government/i.test(String(profile?.verifiedType || ''));
   }
 
+  // 只有「回关」（关注类操作）才受关注冷却限制；「取关」不等待、也不触发关注冷却。
+  function relationSpecUsesFollowCooldown(spec) {
+    return spec?.want === 'follow';
+  }
+
+  function relationFlowUsesFollowCooldown(flow) {
+    return relationSpecUsesFollowCooldown(RELATION_SPECS[flow?.feature]);
+  }
+
   function relationFeatureActive(feature) {
     return Boolean(RELATION_SPECS[feature]) && pageAutomation[feature] === true;
   }
@@ -5203,14 +5232,32 @@
   }
 
   function relationOwnHandle(flow) {
-    return validHandle(flow?.ownHandle) || validHandle(currentUserHandle());
+    const spec = RELATION_SPECS[flow?.feature];
+    const stored = validHandle(flow?.ownHandle);
+    if (stored) return stored;
+    const detected = validHandle(currentUserHandle());
+    if (detected) return detected;
+    // 识别不到侧边栏账号时，如果当前就在某个账号的目标列表页，就把页面路径里的
+    // 账号当作自己的账号，避免误判「不在列表页」而整页跳转刷新。
+    const parts = location.pathname.replace(/\/+$/, '').toLowerCase().split('/').filter(Boolean);
+    if (spec && parts.length === 2 && parts[1] === spec.listPath) {
+      return validHandle(parts[0]);
+    }
+    return '';
   }
 
   function onRelationListPage(flow) {
-    const own = relationOwnHandle(flow);
     const spec = RELATION_SPECS[flow?.feature];
-    if (!own || !spec) return false;
-    return location.pathname.replace(/\/+$/, '').toLowerCase() === `/${own}/${spec.listPath}`;
+    if (!spec) return false;
+    const parts = location.pathname.replace(/\/+$/, '').toLowerCase().split('/').filter(Boolean);
+    if (parts.length !== 2 || parts[1] !== spec.listPath) return false;
+    const pageHandle = validHandle(parts[0]);
+    if (!pageHandle) return false;
+    const own = relationOwnHandle(flow);
+    if (own && pageHandle === own) return true;
+    // 页面路径本来就是自己的账号（例如在设置里填写了自己的用户名），
+    // 视为已在目标列表页，不需要再跳转刷新。
+    return ownHandleSet().has(pageHandle);
   }
 
   function relationListUrl(flow) {
@@ -5224,6 +5271,7 @@
     return normalizeRelationFlow({
       feature,
       ownHandle: validHandle(currentUserHandle()),
+      listEnteredAt: 0,
       phase: 'loading',
       queue: [],
       processed: [],
@@ -5245,6 +5293,9 @@
     if (existing && existing.feature !== feature) {
       for (const node of document.querySelectorAll('.xee-relation-highlight')) node.classList.remove('xee-relation-highlight');
     }
+    // 启用时已经在自己的目标列表页：直接标记为已进入列表页，不再跳转刷新页面。
+    flow.ownHandle = relationOwnHandle(flow) || flow.ownHandle;
+    if (onRelationListPage(flow)) flow.listEnteredAt = Date.now();
     saveRelationFlow(flow);
     bridgeSend('XEE_LOG', { line: `${RELATION_SPECS[feature].label}：开始获取账号列表` });
     updateAutomationStatus();
@@ -5323,27 +5374,35 @@
     try { button.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
     button.click();
     const opposite = want === 'unfollow' ? 'follow' : 'unfollow';
-    const deadline = Date.now() + 3400;
+    const deadline = Date.now() + 1700;
     let confirmClicked = false;
     while (Date.now() < deadline) {
-      await wait(80);
+      await wait(55);
       if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
-      const message = followRateLimitMessageFromUi();
-      if (message) {
-        // 用全新的上下文记录限流：关系流程不是 clickFollowButton，避免复用旧的 rateLimited 标记导致冷却不刷新。
-        noteFollowRateLimit(message, { rateLimited: false });
-        return { ok: false, rateLimited: true };
-      }
       const confirm = relationSheetConfirmButton();
       if (confirm && !confirm.disabled && !confirmClicked) {
         confirmClicked = true;
         confirm.click();
         continue;
       }
-      const currentCard = findUserCardContainerOnPage(handle);
+      // 优先检查当前卡片本身（避免每次都全量扫描页面 DOM），
       // 点击后该行已从列表移除（例如取关成功后 X 会立即移除该行）也视为成功。
-      if (!currentCard && !card.isConnected) return { ok: true };
-      if (relationCardButton(currentCard || card, opposite)) return { ok: true };
+      if (!card.isConnected) return { ok: true };
+      if (relationCardButtonStateAny(card, opposite)) return { ok: true };
+      if (!relationCardButtonStateAny(card, want)) {
+        const currentCard = findUserCardContainerOnPage(handle);
+        if (!currentCard) return { ok: true };
+        if (currentCard !== card && relationCardButtonStateAny(currentCard, opposite)) return { ok: true };
+      }
+      // 只有「回关」受关注冷却限制；取关不等待、不触发关注冷却。
+      if (want === 'follow') {
+        const message = followRateLimitMessageFromUi();
+        if (message) {
+          // 用全新的上下文记录限流：关系流程不是 clickFollowButton，避免复用旧的 rateLimited 标记导致冷却不刷新。
+          noteFollowRateLimit(message, { rateLimited: false });
+          return { ok: false, rateLimited: true };
+        }
+      }
     }
     return { ok: false, pending: true };
   }
@@ -5360,60 +5419,57 @@
     return target;
   }
 
-  // 在虚拟滚动的关系列表里模拟用户滚动，直到目标卡片进入 DOM/可视区域，
-  // 让整个取关/回关过程可见（滚动 + 紫色高亮定位）。
-  async function revealRelationCard(flow, handle, { maxSteps = 30 } = {}) {
+  // 在虚拟滚动的关系列表里模拟滚动，快速找到目标卡片（只为可见过程 + 定位，
+  // 不再整页从头重扫，也不会突然跳回列表顶部）。
+  async function revealRelationCard(flow, handle, { maxSteps = 60, maxBackSteps = 8 } = {}) {
     let card = findUserCardContainerOnPage(handle);
     if (card) return card;
-    const atBottom = () => {
-      const y = Number(window.scrollY) || 0;
-      const height = Number(document.documentElement?.scrollHeight) || 0;
-      return y + window.innerHeight >= height - 24;
-    };
-    const stepDown = async () => {
-      const step = Math.max(320, Math.round(window.innerHeight * 0.72));
-      try { window.scrollBy({ top: step, behavior: 'smooth' }); }
-      catch (_) { window.scrollBy(0, step); }
-      // 等待平滑滚动停下，同时每 160ms 检查目标卡片是否已经被渲染出来。
-      const settleDeadline = Date.now() + 1600;
-      await wait(240);
-      let lastY = Number(window.scrollY) || 0;
-      let stable = 0;
-      while (Date.now() < settleDeadline) {
+    const stepPx = Math.max(520, Math.round(window.innerHeight * 0.85));
+    const scrollOnce = async (direction) => {
+      const beforeY = Number(window.scrollY) || 0;
+      try { window.scrollBy({ top: stepPx * direction, behavior: 'smooth' }); }
+      catch (_) { window.scrollBy(0, stepPx * direction); }
+      // 滚动过程中高频检查：只要目标卡片出现就立刻返回，不等待滚动完全停下。
+      const deadline = Date.now() + 420;
+      while (Date.now() < deadline) {
+        await wait(55);
         if (!relationFeatureActive(flow.feature)) return null;
-        card = findUserCardContainerOnPage(handle);
-        if (card) return card;
+        const found = findUserCardContainerOnPage(handle);
+        if (found) return found;
         const y = Number(window.scrollY) || 0;
-        stable = Math.abs(y - lastY) < 2 ? stable + 1 : 0;
-        if (stable >= 2) break;
-        lastY = y;
-        await wait(160);
+        if (Math.abs(y - beforeY) >= stepPx * 0.8) break;
       }
       return null;
     };
-    for (let pass = 0; pass < 2; pass += 1) {
-      for (let step = 0; step < maxSteps; step += 1) {
+    let stuck = 0;
+    for (let step = 0; step < maxSteps; step += 1) {
+      if (!relationFeatureActive(flow.feature)) return null;
+      const beforeY = Number(window.scrollY) || 0;
+      const beforeHeight = Number(document.documentElement?.scrollHeight) || 0;
+      const found = await scrollOnce(1);
+      if (found) return found;
+      if (!relationFeatureActive(flow.feature)) return null;
+      const afterY = Number(window.scrollY) || 0;
+      const afterHeight = Number(document.documentElement?.scrollHeight) || 0;
+      const atBottom = afterY + window.innerHeight >= afterHeight - 24;
+      if (atBottom || Math.abs(afterY - beforeY) < 4) {
+        // 已到底部：给 X 的懒加载一次机会追加新卡片，然后结束向下扫描。
+        await wait(420);
         if (!relationFeatureActive(flow.feature)) return null;
-        const found = await stepDown();
-        if (found) return found;
-        if (!relationFeatureActive(flow.feature)) return null;
-        if (atBottom()) {
-          // 已到底部：给 X 的懒加载一次机会追加新卡片。
-          await wait(900);
-          if (!relationFeatureActive(flow.feature)) return null;
-          card = findUserCardContainerOnPage(handle);
-          if (card) return card;
-          break;
-        }
-      }
-      if (pass === 0) {
-        // 目标可能位于已经滚过的上方：回到列表顶部再向下扫描一次。
-        try { window.scrollTo({ top: 0, behavior: 'instant' }); } catch (_) { window.scrollTo(0, 0); }
-        await wait(700);
-        if (!relationFeatureActive(flow.feature)) return null;
+        const grown = (Number(document.documentElement?.scrollHeight) || 0) > afterHeight + 4;
         card = findUserCardContainerOnPage(handle);
         if (card) return card;
+        stuck = grown ? 0 : stuck + 1;
+        if (stuck >= 2) break;
       }
+    }
+    // 向下没找到时，再向上少量回扫（队列顺序可能与页面顺序不一致），
+    // 但绝不跳回页面顶部。
+    for (let step = 0; step < maxBackSteps; step += 1) {
+      if (!relationFeatureActive(flow.feature)) return null;
+      const found = await scrollOnce(-1);
+      if (found) return found;
+      if ((Number(window.scrollY) || 0) <= 2) break;
     }
     return null;
   }
@@ -5423,17 +5479,19 @@
     const handle = validHandle(item?.handle);
     if (!handle) return { ok: false, skipped: true, reason: 'invalid' };
     if (ownHandleSet().has(handle)) return { ok: false, skipped: true, reason: 'own-account' };
-    // 处于关注冷却（频率限制）时不点击，保留队列项并等待冷却结束后自动重试。
-    const cooldown = followCooldownRemainingMs();
-    if (cooldown > 0) {
-      flow.nextAllowedAt = Math.max(Number(flow.nextAllowedAt) || 0, Date.now() + cooldown);
-      saveRelationFlow(flow);
-      setFollowAutomationStatusNotice(`关注限流冷却中，等待约 ${Math.ceil(cooldown / 1000)} 秒后继续`, 6000);
-      return { ok: false, rateLimited: true };
+    // 只有「回关」需要等待关注冷却；「取关」不受关注冷却限制。
+    if (relationSpecUsesFollowCooldown(spec)) {
+      const cooldown = followCooldownRemainingMs();
+      if (cooldown > 0) {
+        flow.nextAllowedAt = Math.max(Number(flow.nextAllowedAt) || 0, Date.now() + cooldown);
+        saveRelationFlow(flow);
+        setRelationAutomationStatusNotice(`关注限流冷却中，等待约 ${Math.ceil(cooldown / 1000)} 秒后继续`, 6000);
+        return { ok: false, rateLimited: true };
+      }
     }
 
     // 操作前用资料接口复核蓝 V 状态，避免误取关蓝 V 或误回关非蓝 V。
-    // 无法读取资料时直接跳过该账号，不基于不完整的数据执行取消关注/关注。
+    // 队列准备阶段已把列表数据写入资料缓存，这里通常直接命中缓存，无需再等网络。
     const verifiedAt = Number(flow.verifiedAt[handle] || 0);
     const verifiedFresh = verifiedAt > 0 && Date.now() - verifiedAt < RELATION_VERIFY_TTL_MS;
     let profile = verifiedFresh ? cachedFollowProfile(handle) : null;
@@ -5444,7 +5502,7 @@
     if (spec.targetIsBlue && !blueV) return { ok: false, skipped: true, reason: 'not-blue-v' };
     if (!spec.targetIsBlue && blueV) return { ok: false, skipped: true, reason: 'is-blue-v' };
 
-    setFollowAutomationStatusNotice(`正在定位 @${handle}…`, 12000);
+    setRelationAutomationStatusNotice(`正在定位 @${handle}…`, 12000);
     let card = await revealRelationCard(flow, handle);
     if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
     if (!card) return { ok: false, reason: 'card-not-found' };
@@ -5471,26 +5529,17 @@
     }
     if (!wantButtonAny) return { ok: false, skipped: true, reason: 'button-missing' };
 
-    // 滚动到页面中间，确保卡片按钮在可视范围内再读取状态，避免把未渲染/不可见的按钮误判为已完成。
-    try { card.scrollIntoView?.({ block: 'center', behavior: 'instant' }); } catch (_) {}
-    await wait(260);
+    // 用紫色边框选中目标并滚动到页面中间，短暂显示后再点击（整个取关/回关过程可见）。
+    highlightRelationCard(handle, { container: card });
+    await wait(140);
     if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
     card = findUserCardContainerOnPage(handle) || card;
-    if (!relationCardButton(card, spec.want)) return { ok: false, skipped: true, reason: 'button-missing' };
-
-    // 目标按钮在 DOM 中但不在可视区域时，先滚动到按钮位置再高亮。
     const targetButton = relationCardButton(card, spec.want);
-    if (targetButton && !isVisible(targetButton)) {
+    if (!targetButton) return { ok: false, skipped: true, reason: 'button-missing' };
+    if (!isVisible(targetButton)) {
       try { targetButton.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
-      await wait(220);
-      card = findUserCardContainerOnPage(handle) || card;
     }
-    // 用紫色边框选中目标，等待一帧后点击，整个过程在页面上可见。
-    highlightRelationCard(handle, { container: card, smooth: true });
-    await wait(560);
-    if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
-    card = findUserCardContainerOnPage(handle) || card;
-    setFollowAutomationStatusNotice(`正在${spec.verb} @${handle}…`, 12000);
+    setRelationAutomationStatusNotice(`正在${spec.verb} @${handle}…`, 12000);
     const result = await clickRelationAction(flow, handle, card, spec.want);
     if (result.cancelled) return { ok: false, cancelled: true };
     if (result.rateLimited) {
@@ -5511,7 +5560,7 @@
       flow.lastError = '无法识别当前登录的 X 账号，请刷新页面后重试';
       flow.nextAllowedAt = Date.now() + 15000;
       saveRelationFlow(flow);
-      setFollowAutomationStatusNotice(`${spec.label}：${flow.lastError}`, 6000);
+      setRelationAutomationStatusNotice(`${spec.label}：${flow.lastError}`, 6000);
       return false;
     }
     flow.ownHandle = ownHandle;
@@ -5519,6 +5568,14 @@
     const ownHandles = ownHandleSet();
     const seen = new Set();
     const queue = [];
+    const profileCache = loadFollowProfileCache();
+    let cacheChanged = false;
+    const cacheProfile = (account, handle) => {
+      const profile = { ...account, handle };
+      profileCache.set(handle, { ts: Date.now(), profile });
+      cacheChanged = true;
+      return profile;
+    };
     let cursor = '';
     let pages = 0;
     let scanned = 0;
@@ -5532,7 +5589,7 @@
           flow.lastError = '获取账号列表失败，请稍后重试';
           flow.nextAllowedAt = Date.now() + 15000;
           saveRelationFlow(flow);
-          setFollowAutomationStatusNotice(`${spec.label}：${flow.lastError}`, 6000);
+          setRelationAutomationStatusNotice(`${spec.label}：${flow.lastError}`, 6000);
           return false;
         }
         break;
@@ -5549,19 +5606,22 @@
           flow.verifiedAt[handle] = Date.now();
           continue;
         }
+        cacheProfile(account, handle);
+        flow.verifiedAt[handle] = Date.now();
         queue.push({ handle, blueV });
         if (queue.length >= limit) break;
       }
       if (!page.cursor || page.cursor === cursor) { exhausted = true; break; }
       cursor = page.cursor;
     }
+    if (cacheChanged) persistFollowProfileCache();
     flow.queue = queue.slice(0, limit);
     flow.limitReached = flow.queue.length >= limit && !exhausted;
     flow.phase = flow.queue.length ? 'queued' : 'empty';
     flow.nextAllowedAt = 0;
     saveRelationFlow(flow);
     bridgeSend('XEE_LOG', { line: `${spec.label}：扫描 ${scanned} 个账号，筛选出 ${flow.queue.length} 个待处理账号（本次上限 ${limit}）` });
-    if (!flow.queue.length) setFollowAutomationStatusNotice(`${spec.label}：${spec.empty}`, 8000);
+    if (!flow.queue.length) setRelationAutomationStatusNotice(`${spec.label}：${spec.empty}`, 8000);
     return flow.queue.length > 0;
   }
 
@@ -5578,6 +5638,9 @@
       flow = createRelationFlow(feature);
       // 切换到另一个操作时清除上一个操作的高亮。
       if (previous) for (const node of document.querySelectorAll('.xee-relation-highlight')) node.classList.remove('xee-relation-highlight');
+      // 已经位于自己的目标列表页时直接沿用当前页面，不跳转刷新。
+      flow.ownHandle = relationOwnHandle(flow) || flow.ownHandle;
+      if (onRelationListPage(flow)) flow.listEnteredAt = Date.now();
       saveRelationFlow(flow);
     }
     if (Date.now() < Number(flow.nextAllowedAt || 0)) return;
@@ -5615,9 +5678,11 @@
         if (!hasCards && Date.now() - Number(flow.createdAt || 0) < 800) return;
         flow.listEnteredAt = Date.now();
         saveRelationFlow(flow);
-        return;
+        if (!hasCards) return;
       }
-      if (Date.now() - listReadyAt < 1200) return;
+      if (Date.now() - listReadyAt < 300) return;
+      // 列表页还没渲染出用户卡片时稍等，避免刚到页面就把队列项误判为找不到卡片。
+      if (!document.querySelector('[data-testid="UserCell"]') && Date.now() - listReadyAt < 4000) return;
 
       const item = flow.queue[0];
       const outcome = await processRelationTarget(flow, item);
@@ -5631,14 +5696,17 @@
         flow.processed = [...flow.processed, { handle: item.handle, ok: true, at: Date.now() }].slice(-RELATION_MAX_ITEMS);
         delete flow.attempts[item.handle];
         flow.lastError = '';
-        flow.nextAllowedAt = Date.now() + followIntervalDelay();
-        setFollowAutomationStatusNotice(`已${spec.verb} @${item.handle}`, 6500);
+        // 取关：不等待关注冷却，只用极短间隔；回关：沿用关注间隔设置。
+        flow.nextAllowedAt = Date.now() + (spec.want === 'unfollow'
+          ? jitterDelay(Math.min(150, configuredTimeMs(settings.followIntervalMs, 250)))
+          : followIntervalDelay());
+        setRelationAutomationStatusNotice(`已${spec.verb} @${item.handle}`, 6500);
         bridgeSend('XEE_LOG', { line: `${spec.label}：已${spec.verb} @${item.handle}` });
-        await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() }).catch(() => {});
+        await recordAutomatedAction({ skipPause: spec.want === 'unfollow' || shouldSkipFollowHumanPause() }).catch(() => {});
         if (!flow.queue.length) {
           flow.phase = 'done';
           const limitNote = flow.limitReached ? `（已达本次上限 ${relationRunLimit()}，再次开启可继续处理剩余账号）` : '';
-          setFollowAutomationStatusNotice(`${spec.label}已完成，共处理 ${flow.processedCount} 个账号${limitNote}`, 8000);
+          setRelationAutomationStatusNotice(`${spec.label}已完成，共处理 ${flow.processedCount} 个账号${limitNote}`, 8000);
           bridgeSend('XEE_LOG', { line: `${spec.label}已完成，共处理 ${flow.processedCount} 个账号${limitNote}` });
         }
         saveRelationFlow(flow);
@@ -5649,7 +5717,7 @@
         flow.processed = [...flow.processed, { handle: item.handle, ok: false, reason: outcome.reason || '', at: Date.now() }].slice(-RELATION_MAX_ITEMS);
         delete flow.attempts[item.handle];
         if (outcome.reason) bridgeSend('XEE_LOG', { line: `${spec.label}跳过 @${item.handle}：${outcome.reason}` });
-        flow.nextAllowedAt = Date.now() + jitterDelay(350);
+        flow.nextAllowedAt = Date.now() + jitterDelay(spec.want === 'unfollow' ? 90 : 350);
         saveRelationFlow(flow);
         return;
       }
@@ -5661,7 +5729,9 @@
         delete flow.attempts[item.handle];
       }
       flow.lastError = outcome.reason || '';
-      flow.nextAllowedAt = Date.now() + (outcome.reason === 'pending' ? 2200 : 2600);
+      flow.nextAllowedAt = Date.now() + (spec.want === 'unfollow'
+        ? (outcome.reason === 'pending' ? 800 : 900)
+        : (outcome.reason === 'pending' ? 2200 : 2600));
       saveRelationFlow(flow);
     } catch (error) {
       bridgeSend('XEE_LOG', { line: `一键操作失败：${error.message || String(error)}` });
@@ -5674,6 +5744,11 @@
 
   function relationAutomationStatusText(flow) {
     if (!flow) return '正在准备…';
+    // 关系流程的即时提示（正在取关 / 已取关 / 限流冷却）显示在关系状态行。
+    if (automationStatusNoticeScope === 'relation'
+      && followAutomationStatusNotice && Date.now() < followAutomationStatusNoticeUntil) {
+      return followAutomationStatusNotice;
+    }
     const spec = RELATION_SPECS[flow.feature] || RELATION_SPECS.unfollowNonBlueV;
     if (flow.phase === 'loading') return `${spec.label}：正在获取账号列表并筛选…`;
     if (flow.phase === 'empty') return `${spec.label}：${spec.empty}`;
@@ -5683,7 +5758,7 @@
       return `${spec.label}已完成，共处理 ${Number(flow.processedCount) || 0} 个账号${limitNote}`;
     }
     const remaining = Array.isArray(flow.queue) ? flow.queue.length : 0;
-    const cooldown = followCooldownRemainingMs();
+    const cooldown = relationFlowUsesFollowCooldown(flow) ? followCooldownRemainingMs() : 0;
     const cooldownText = cooldown > 0 ? ` · 冷却约 ${Math.ceil(cooldown / 1000)} 秒` : '';
     const waiting = Number(flow.nextAllowedAt || 0) > Date.now()
       ? ` · 等待 ${Math.ceil((Number(flow.nextAllowedAt) - Date.now()) / 1000)} 秒` : '';
@@ -5810,12 +5885,19 @@
     const followEnabled = settings.autoFollow || pageAutomation.autoFollowFull
       || pageAutomation.unfollowNonBlueV || pageAutomation.followBlueFollowers;
     if (!followEnabled) return 1800;
+    // 取关不需要等待关注冷却，轮询间隔也压到最短，加快整批处理速度。
+    if (pageAutomation.unfollowNonBlueV) return 120;
     return Math.max(100, Math.min(1800, configuredTimeMs(settings.followIntervalMs, 250)));
   }
 
+  let automationLoopIntervalMs = 0;
   function startAutomationLoop() {
-    if (automationTimer) clearInterval(automationTimer);
-    automationTimer = setInterval(automationTick, automationTickIntervalMs());
+    const interval = automationTickIntervalMs();
+    if (!automationTimer || interval !== automationLoopIntervalMs) {
+      if (automationTimer) clearInterval(automationTimer);
+      automationLoopIntervalMs = interval;
+      automationTimer = setInterval(automationTick, interval);
+    }
     refreshStatus();
     updateAutomationStatus();
   }
