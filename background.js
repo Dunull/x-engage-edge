@@ -4,7 +4,7 @@
 const DEFAULT_SETTINGS = {
   trending: 1000,
   viral: 10000,
-  lowVelocityThreshold: 20,
+  lowVelocityThreshold: 50,
   badgeStyle: 'pill-solid',
   aiProvider: 'x-grok',
   aiModel: 'grok-3-latest',
@@ -38,7 +38,7 @@ const DEFAULT_SETTINGS = {
   humanPauseMaxMs: 18000,
   humanIdleMinMs: 300000,
   humanIdleMaxMs: 600000,
-  followIntervalMs: 60000,
+  followIntervalMs: 250,
   ownHandles: '',
   blockedUserIds: '',
   followTarget: '',
@@ -339,8 +339,8 @@ async function fetchText(url, options, timeoutMs = 30000) {
 async function askGemini(settings, system, user) {
   const key = cleanKey(settings.aiApiKey);
   if (!key) throw new Error('Gemini 需要在设置中填写 API Key。');
-  let model = String(settings.aiModel || 'gemini-2.5-flash').replace(/^models\//, '');
-  if (!model || model === 'openai') model = 'gemini-2.5-flash';
+  let model = String(settings.aiModel || 'gemini-3.5-flash-lite').replace(/^models\//, '');
+  if (!model || model === 'openai') model = 'gemini-3.5-flash-lite';
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const requestBody = {
     systemInstruction: { parts: [{ text: system }] },
@@ -503,18 +503,30 @@ chrome.runtime.onInstalled.addListener(async () => {
   const keys = [...Object.keys(DEFAULT_SETTINGS), 'leaderboardAutoEnabled', 'wiltedThreshold'];
   const existing = await chrome.storage.sync.get(keys);
   const shouldEnableLeaderboard = existing.leaderboardAutoEnabled !== true;
+  // Migrate values that were still set to the prior defaults; preserve other user choices.
   const storedLowThreshold = Number(existing.lowVelocityThreshold);
   const legacyLowThreshold = Number(existing.wiltedThreshold);
-  const lowVelocityThreshold = existing.lowVelocityThreshold !== undefined
-    && Number.isFinite(storedLowThreshold) && storedLowThreshold >= 0
-    ? storedLowThreshold
+  const hasStoredLowThreshold = existing.lowVelocityThreshold !== undefined
+    && Number.isFinite(storedLowThreshold) && storedLowThreshold >= 0;
+  const lowVelocityThreshold = hasStoredLowThreshold
+    ? (storedLowThreshold === 20 ? DEFAULT_SETTINGS.lowVelocityThreshold : storedLowThreshold)
     : Number.isFinite(legacyLowThreshold) && legacyLowThreshold >= 0
       ? legacyLowThreshold
       : DEFAULT_SETTINGS.lowVelocityThreshold;
+  const storedFollowInterval = Number(existing.followIntervalMs);
+  const followIntervalMs = existing.followIntervalMs !== undefined
+    && Number.isFinite(storedFollowInterval) && storedFollowInterval > 0
+    ? (storedFollowInterval === 60000 ? DEFAULT_SETTINGS.followIntervalMs : storedFollowInterval)
+    : DEFAULT_SETTINGS.followIntervalMs;
+  const aiModel = existing.aiModel === 'gemini-2.5-flash'
+    ? 'gemini-3.5-flash-lite'
+    : existing.aiModel || DEFAULT_SETTINGS.aiModel;
   await chrome.storage.sync.set({
     ...DEFAULT_SETTINGS,
     ...existing,
     lowVelocityThreshold,
+    followIntervalMs,
+    aiModel,
     // Migrate older installs once so the current-page leaderboard starts enabled;
     // after this migration the user's own quick-toggle preference is respected.
     leaderboardEnabled: shouldEnableLeaderboard ? true : existing.leaderboardEnabled !== false,

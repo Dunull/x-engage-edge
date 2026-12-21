@@ -8,7 +8,7 @@
   const SETTINGS_DEFAULTS = {
     trending: 1000,
     viral: 10000,
-    lowVelocityThreshold: 20,
+    lowVelocityThreshold: 50,
     badgeStyle: 'pill-solid',
     aiProvider: 'x-grok',
     aiModel: 'grok-3-latest',
@@ -42,7 +42,7 @@
     humanPauseMaxMs: 18000,
     humanIdleMinMs: 300000,
     humanIdleMaxMs: 600000,
-    followIntervalMs: 60000,
+    followIntervalMs: 250,
     ownHandles: '',
     blockedUserIds: '',
     followTarget: '',
@@ -2076,9 +2076,38 @@
       .trim();
   }
 
+  function removeDuplicatedReplyTextNodes(editable, expectedText) {
+    const expected = normalizeReplyContent(expectedText);
+    if (!editable?.querySelectorAll || !expected) return false;
+    const dataTextNodes = Array.from(editable.querySelectorAll('[data-text="true"]'))
+      .filter((node) => !node.querySelector('[data-text="true"]'));
+    if (!dataTextNodes.length) return false;
+    const renderedText = normalizeReplyContent(dataTextNodes.map((node) => node.textContent || '').join(' '));
+    if (renderedText !== expected) return false;
+
+    const outsideTextNodes = [];
+    const walker = document.createTreeWalker(editable, 4);
+    let node = walker.nextNode();
+    while (node) {
+      if (!node.parentElement?.closest?.('[data-text="true"]') && String(node.textContent || '').trim()) {
+        outsideTextNodes.push(node);
+      }
+      node = walker.nextNode();
+    }
+    const duplicateText = normalizeReplyContent(outsideTextNodes.map((textNode) => textNode.textContent || '').join(' '));
+    if (duplicateText !== expected) return false;
+    for (const textNode of outsideTextNodes) textNode.parentNode?.removeChild(textNode);
+    return outsideTextNodes.length > 0;
+  }
+
   function replyEditorMatches(editable, expectedText) {
     const expected = normalizeReplyContent(expectedText);
-    return Boolean(expected && normalizeReplyContent(replyEditorText(editable)) === expected);
+    if (!expected) return false;
+    // X may keep the raw text inserted by a fallback beside its Draft-style
+    // [data-text] span. Remove that exact duplicate once X has rendered the
+    // canonical span, preventing both a doubled reply and a false mismatch.
+    removeDuplicatedReplyTextNodes(editable, expected);
+    return normalizeReplyContent(replyEditorText(editable)) === expected;
   }
 
   function isXPrefilledMentionOnly(article, editor) {
@@ -3736,20 +3765,29 @@
   }
 
   function userCardHasBlueVerification(container) {
+    if (!container?.querySelectorAll) return false;
     const regions = userNameRegions(container);
+    // Search the name region first, then the one-user card because X may move
+    // the accessible badge outside the User-Name wrapper on some surfaces.
+    const roots = Array.from(new Set([...regions, container].filter(Boolean)));
     const selector = '[data-testid*="verified" i], svg[aria-label], [aria-label*="verified" i], [aria-label*="认证" i], [aria-label*="認證" i], [aria-label*="验证" i], [aria-label*="驗證" i], [title*="verified" i], [title*="认证" i], [title*="認證" i], [title*="验证" i], [title*="驗證" i]';
-    const candidates = regions.flatMap((region) => [
+    const candidates = roots.flatMap((region) => [
       ...(region.matches?.(selector) ? [region] : []),
       ...Array.from(region.querySelectorAll(selector)),
     ]);
     for (const candidate of candidates) {
-      const signal = [
-        candidate.getAttribute('data-testid'),
-        candidate.getAttribute('aria-label'),
-        candidate.getAttribute('title'),
-      ].filter(Boolean).join(' ').toLowerCase();
+      const testId = String(candidate.getAttribute('data-testid') || '').trim();
+      const ariaLabel = String(candidate.getAttribute('aria-label') || '').trim();
+      const signal = [testId, ariaLabel, candidate.getAttribute('title')]
+        .filter(Boolean).join(' ').toLowerCase();
       if (!/(?:verified|verification|认证|認證|验证|驗證)/i.test(signal)) continue;
       if (/(?:organization|government|机构|機構|組織|政府)/i.test(signal)) continue;
+
+      // Current X blue badges use this accessible marker (including localized
+      // labels such as "认证账号"). The SVG inherits its color, so no explicit
+      // fill attribute is required for this stable semantic identifier.
+      if (/^icon-verified$/i.test(testId)) return true;
+
       const colorNodes = [candidate, ...Array.from(candidate.querySelectorAll('svg, path'))];
       for (const node of colorNodes) {
         let style = null;
@@ -3838,7 +3876,7 @@
     return '';
   }
 
-  async function clickFollowButton(result, { requireBlue = false } = {}) {
+  async function clickFollowButton(result) {
     const handle = String(result?.handle || '');
     const notConfirmed = { confirmed: false, clicked: false };
     if (!handle || (await syncFollowCooldownStatus()) > 0) return notConfirmed;
@@ -3847,7 +3885,9 @@
     // to this user immediately before clicking.
     const liveCard = currentFollowCardForHandle(handle, result?.container);
     if (!liveCard || !userHandlesIn(liveCard.container).includes(handle)) return notConfirmed;
-    if ((requireBlue || pageAutomation.autoFollowFull) && !userCardHasBlueVerification(liveCard.container)) {
+    // This is the final guard shared by every automatic-follow path, whether
+    // basic auto-follow is enabled or a full-search flow has just been stopped.
+    if (!userCardHasBlueVerification(liveCard.container)) {
       return { ...notConfirmed, skipped: 'unverified' };
     }
     let button = followButtonForUserCard(liveCard.container);
@@ -3926,16 +3966,15 @@
         continue;
       }
       if (!followButtonCanBeClicked(button)) continue;
-      const requireBlue = pageAutomation.autoFollowFull;
-      if (requireBlue && !userCardHasBlueVerification(result.container)) {
+      if (!userCardHasBlueVerification(result.container)) {
         logUnverifiedFollowSkip(term, result.handle);
         continue;
       }
       if (Date.now() < (visibleFollowRetryAt.get(key) || 0)) continue;
 
       const action = isFollowBackControl(button) ? '回关' : '关注';
-      setFollowAutomationStatusNotice(`正在${action}${requireBlue ? '蓝 V 用户 ' : '用户 '}@${result.handle}…`, 12000);
-      const followResult = await clickFollowButton(result, { requireBlue });
+      setFollowAutomationStatusNotice(`正在${action}蓝 V 用户 @${result.handle}…`, 12000);
+      const followResult = await clickFollowButton(result);
       if (followResult.skipped === 'unverified') {
         logUnverifiedFollowSkip(term, result.handle);
         setFollowAutomationStatusNotice(`未检测到蓝 V，已跳过 @${result.handle}。`, 5000);
@@ -3957,7 +3996,7 @@
       if (followResult.clicked) {
         nextVisibleFollowAt = Date.now() + followIntervalDelay();
         const confirmedAction = followResult.action || action;
-        setFollowAutomationStatusNotice(`已${confirmedAction}${requireBlue ? '蓝 V 用户 ' : '用户 '}@${result.handle}。`, 6500);
+        setFollowAutomationStatusNotice(`已${confirmedAction}蓝 V 用户 @${result.handle}。`, 6500);
         bridgeSend('XEE_LOG', { line: `已确认${confirmedAction}可见匹配用户 @${result.handle}（匹配字符「${term}」）。` });
         await recordConfirmedFollow(result.handle).catch((error) => {
           bridgeSend('XEE_LOG', { line: `已确认${confirmedAction} @${result.handle}，但今日关注统计更新失败：${error.message || String(error)}` });
@@ -4026,12 +4065,12 @@
   }
 
   function followIntervalDelay() {
-    const interval = configuredTimeMs(settings.followIntervalMs, 60000);
+    const interval = configuredTimeMs(settings.followIntervalMs, 250);
     return jitterDelay(Math.min(3600000, interval));
   }
 
   function shouldSkipFollowHumanPause() {
-    const interval = configuredTimeMs(settings.followIntervalMs, 60000);
+    const interval = configuredTimeMs(settings.followIntervalMs, 250);
     const configuredMaxPause = Number(settings.humanPauseMaxMs);
     const maxPause = Number.isFinite(configuredMaxPause) ? Math.max(10, configuredMaxPause) : 18000;
     return interval < maxPause;
@@ -4110,7 +4149,7 @@
       if (!isVisible(result.container) || !isVisible(button) || !followButtonCanBeClicked(button)) continue;
       const action = isFollowBackControl(button) ? '回关' : '关注';
       setFollowAutomationStatusNotice(`正在${action}蓝 V 用户 @${result.handle}…`, 12000);
-      const followResult = await clickFollowButton(result, { requireBlue: true });
+      const followResult = await clickFollowButton(result);
       if (followResult.skipped === 'unverified') {
         logUnverifiedFollowSkip(term, result.handle);
         setFollowAutomationStatusNotice(`未检测到蓝 V，已跳过 @${result.handle}。`, 5000);
@@ -4269,7 +4308,7 @@
   function automationTickIntervalMs() {
     const followEnabled = (settings.autoFollow || pageAutomation.autoFollowFull) && configuredFollowTargets().length > 0;
     if (!followEnabled) return 1800;
-    return Math.max(100, Math.min(1800, configuredTimeMs(settings.followIntervalMs, 60000)));
+    return Math.max(100, Math.min(1800, configuredTimeMs(settings.followIntervalMs, 250)));
   }
 
   function startAutomationLoop() {
