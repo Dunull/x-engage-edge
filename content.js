@@ -1,4 +1,4 @@
-// X Engage Edge — timeline, heat badges, AI reply generation and opt-in automation.
+// X-Engaga-Astrove — timeline, heat badges, AI reply generation and opt-in automation.
 // Runs in MAIN world because X's React timeline and the logged-in Grok session live there.
 (() => {
   'use strict';
@@ -31,6 +31,7 @@
     autoLike: false,
     autoReplyDraft: false,
     dailyLikeLimit: 100,
+    dailyReplyLimit: 50,
     chineseOnly: true,
     afterReplyLikeWaitMinMs: 2000,
     afterReplyLikeWaitMaxMs: 5000,
@@ -54,7 +55,12 @@
     themeMode: 'system',
   };
 
-  const PAGE_AUTOMATION_DEFAULTS = { autoReplyFull: false, autoFollowFull: false };
+  const PAGE_AUTOMATION_DEFAULTS = {
+    autoReplyFull: false,
+    autoFollowFull: false,
+    unfollowNonBlueV: false,
+    followBlueFollowers: false,
+  };
   const CONTENT_FONT_SIZES = [9, 10, 10.5, 11, 12, 13, 14, 16, 17, 24];
   let settings = { ...SETTINGS_DEFAULTS };
   let pageAutomation = { ...PAGE_AUTOMATION_DEFAULTS };
@@ -66,7 +72,7 @@
   const pendingRequests = new Map();
   const doneCache = new Map();
   let requestSeq = 0;
-  let dailyStatus = { replyCount: 0, draftCount: 0, likeCount: 0, followCount: 0, followCooldownUntil: 0 };
+  let dailyStatus = { replyCount: 0, draftCount: 0, likeCount: 0, followCount: 0, unfollowCount: 0, followCooldownUntil: 0 };
   let followCooldownUntil = 0;
   let followCooldownStatusCheckedAt = 0;
   let activeFollowRateContext = null;
@@ -124,10 +130,19 @@
     pageAutomation = {
       autoReplyFull: status?.autoReplyFull === true,
       autoFollowFull: status?.autoFollowFull === true,
+      unfollowNonBlueV: status?.unfollowNonBlueV === true,
+      followBlueFollowers: status?.followBlueFollowers === true,
     };
     if (!previous.autoReplyFull && pageAutomation.autoReplyFull) interruptAutomaticReplyDrafts();
-    if (previous.autoReplyFull !== pageAutomation.autoReplyFull
-      || previous.autoFollowFull !== pageAutomation.autoFollowFull) startAutomationLoop();
+    if (previous.autoFollowFull !== pageAutomation.autoFollowFull
+      || previous.unfollowNonBlueV !== pageAutomation.unfollowNonBlueV
+      || previous.followBlueFollowers !== pageAutomation.followBlueFollowers) startAutomationLoop();
+    // 两个批量关系操作共用同一套流程状态；任一被关闭时立刻丢弃未完成的队列，
+    // 新开启时（重新）创建队列。仅在实际切换时处理，避免页面刷新后重复触发。
+    if (previous.unfollowNonBlueV && !pageAutomation.unfollowNonBlueV) clearRelationFlow();
+    if (previous.followBlueFollowers && !pageAutomation.followBlueFollowers) clearRelationFlow();
+    if (!previous.unfollowNonBlueV && pageAutomation.unfollowNonBlueV) startRelationFlow('unfollowNonBlueV');
+    if (!previous.followBlueFollowers && pageAutomation.followBlueFollowers) startRelationFlow('followBlueFollowers');
     if (previous.autoReplyFull && !pageAutomation.autoReplyFull) {
       const flow = readFullReplyFlow();
       if (flow && ['opening', 'collecting', 'preparing-reply', 'drafting', 'drafted'].includes(flow.phase)) {
@@ -137,7 +152,8 @@
       }
     }
     updateAutomationStatus();
-    if (pageAutomation.autoReplyFull || pageAutomation.autoFollowFull) void automationTick();
+    if (pageAutomation.autoReplyFull || pageAutomation.autoFollowFull
+      || pageAutomation.unfollowNonBlueV || pageAutomation.followBlueFollowers) void automationTick();
   }
 
   function requestBridge(type, payload = {}, timeoutMs = 30000) {
@@ -180,7 +196,8 @@
       || message.type === 'XEE_SAVE_RESULT'
       || message.type === 'XEE_FOLLOW_COOLDOWN_RESULT'
       || message.type === 'XEE_FX_PROFILE_RESULT'
-      || message.type === 'XEE_FX_FOLLOWERS_RESULT') {
+      || message.type === 'XEE_FX_FOLLOWERS_RESULT'
+      || message.type === 'XEE_FX_FOLLOWING_RESULT') {
       const resolve = pendingRequests.get(message.requestId);
       if (message.type === 'XEE_STATUS_RESULT' && message.status) {
         dailyStatus = message.status;
@@ -2204,6 +2221,7 @@
       heading,
       createAutomationStatusRow('follow', '全自动关注'),
       createAutomationStatusRow('reply', '全自动回复'),
+      createAutomationStatusRow('relation', '一键取关 / 回关'),
     );
     document.body.appendChild(automationStatusEl);
     return automationStatusEl;
@@ -2253,10 +2271,13 @@
   function updateAutomationStatus() {
     if (!document.body) return;
     const replyFlow = readFullReplyFlow();
+    const relationFlowState = readRelationFlow();
     const showFollow = pageAutomation.autoFollowFull;
     const showReply = pageAutomation.autoReplyFull
       || ['returning', 'submitting', 'manual-review'].includes(String(replyFlow?.phase || ''));
-    if (!showFollow && !showReply) {
+    const showRelation = Boolean(activeRelationFeature())
+      || Boolean(relationFlowState && ['loading', 'queued'].includes(String(relationFlowState.phase || '')));
+    if (!showFollow && !showReply && !showRelation) {
       automationStatusEl?.remove();
       automationStatusEl = null;
       return;
@@ -2266,8 +2287,10 @@
     if (!panel) return;
     const followRow = panel.querySelector('[data-xee-feature="follow"]');
     const replyRow = panel.querySelector('[data-xee-feature="reply"]');
+    const relationRow = panel.querySelector('[data-xee-feature="relation"]');
     followRow.hidden = !showFollow;
     replyRow.hidden = !showReply;
+    relationRow.hidden = !showRelation;
     if (showFollow) {
       const cooldown = followCooldownRemainingMs() > 0;
       followRow.dataset.state = cooldown ? 'paused' : 'active';
@@ -2277,6 +2300,12 @@
       const paused = replyFlow?.phase === 'manual-review';
       replyRow.dataset.state = paused ? 'paused' : 'active';
       replyRow.querySelector('.xee-automation-status__detail').textContent = fullReplyAutomationStatus(replyFlow);
+    }
+    if (showRelation) {
+      const phase = String(relationFlowState?.phase || '');
+      const paused = followCooldownRemainingMs() > 0 || phase === 'error';
+      relationRow.dataset.state = paused ? 'paused' : 'active';
+      relationRow.querySelector('.xee-automation-status__detail').textContent = relationAutomationStatusText(relationFlowState);
     }
   }
 
@@ -3919,6 +3948,13 @@
       return false;
     }
 
+    const replyLimit = dailyReplyLimitReached();
+    if (replyLimit) {
+      bridgeSend('XEE_LOG', { line: `已到每日自动回复上限 ${replyLimit}，不再发送新回复并返回主页。` });
+      beginFullReplyReturn(flow, { message: `已达到每日自动回复上限（${replyLimit} 条），已返回主页。` });
+      return true;
+    }
+
     const article = await waitForTweetArticle(tweetId, 9000);
     if (!article) {
       beginFullReplyReturn(flow, { message: '未能在帖子详情页找到原帖，已返回主页。' });
@@ -4057,6 +4093,12 @@
         beginFullReplyReturn(flow, { manualReview: true, message: '回复内容在发送前发生变化；自动化不会发送或覆盖，请检查回复框中的草稿。' });
         return false;
       }
+      const replyLimitBeforeSend = dailyReplyLimitReached();
+      if (replyLimitBeforeSend) {
+        bridgeSend('XEE_LOG', { line: `已到每日自动回复上限 ${replyLimitBeforeSend}，回复未发送。` });
+        beginFullReplyReturn(flow, { manualReview: true, message: `已达到每日自动回复上限（${replyLimitBeforeSend} 条）；回复未发送，草稿保留，请检查。` });
+        return false;
+      }
       const submittedAt = Date.now();
       const previousReplyIds = new Set([
         ...findPublishedOwnReplyIds(tweetId, replyText),
@@ -4122,6 +4164,18 @@
     }
   }
 
+  function dailyReplyLimitValue() {
+    const raw = Number(settings.dailyReplyLimit);
+    return Number.isFinite(raw) && raw >= 1 ? Math.min(2000, Math.floor(raw)) : 50;
+  }
+
+  function dailyReplyLimitReached() {
+    const limit = dailyReplyLimitValue();
+    return Number(dailyStatus.replyCount || 0) >= limit ? limit : 0;
+  }
+
+  let replyLimitNoticeAt = 0;
+
   async function processFullAutoReply() {
     const flow = readFullReplyFlow();
     if (flow?.phase === 'returning') {
@@ -4134,6 +4188,17 @@
       return false;
     }
     if (!pageAutomation.autoReplyFull) return false;
+    const replyLimitOnHome = dailyReplyLimitReached();
+    if (replyLimitOnHome) {
+      const notice = `已到每日自动回复上限 ${replyLimitOnHome}，全自动回复已暂停。`;
+      setFollowAutomationStatusNotice(notice, 8000);
+      showToast(notice, 'info');
+      if (Date.now() - replyLimitNoticeAt > 60000) {
+        replyLimitNoticeAt = Date.now();
+        bridgeSend('XEE_LOG', { line: `已到每日自动回复上限 ${replyLimitOnHome}，全自动回复暂停。` });
+      }
+      return false;
+    }
 
     if (flow?.tweetId) {
       if (isHomeTimelineRoute()) {
@@ -5014,6 +5079,448 @@
     return true;
   }
 
+  // --- 全自动关系操作：一键取关（关注列表中的非蓝 V）与一键回关（粉丝中的蓝 V） ---
+  // 先用 FxTwitter 公开接口（/2/profile/{handle}/following|followers）枚举自己的
+  // 关注/粉丝并筛选出待处理账号，再跳转到自己的对应列表页，逐个点击 X 官方
+  // 关注/取关按钮。队列保存在 sessionStorage 中，刷新后继续；关闭开关即清空。
+  const RELATION_FLOW_KEY = 'xee-auto-relation-flow-v1';
+  const RELATION_MAX_ITEMS = 300;
+  const RELATION_PAGE_SIZE = 100;
+  const RELATION_MAX_PAGES = 6;
+  const RELATION_VERIFY_TTL_MS = 10 * 60 * 1000;
+  const RELATION_MAX_ATTEMPTS = 3;
+  const RELATION_SPECS = {
+    unfollowNonBlueV: {
+      label: '一键取关', verb: '取关', listPath: 'following', want: 'unfollow', targetIsBlue: false,
+      empty: '关注列表中没有需要取关的非蓝 V 账号。',
+    },
+    followBlueFollowers: {
+      label: '一键回关', verb: '回关', listPath: 'followers', want: 'follow', targetIsBlue: true,
+      empty: '粉丝列表中没有需要回关的蓝 V 账号。',
+    },
+  };
+  let relationFlow = null;
+  let relationRunning = false;
+
+  function isBlueVCandidate(profile) {
+    return Boolean(profile?.verified) && !/organization|government/i.test(String(profile?.verifiedType || ''));
+  }
+
+  function relationFeatureActive(feature) {
+    return Boolean(RELATION_SPECS[feature]) && pageAutomation[feature] === true;
+  }
+
+  function activeRelationFeature() {
+    if (pageAutomation.unfollowNonBlueV && pageAutomation.followBlueFollowers) {
+      return relationFlow?.feature === 'followBlueFollowers' ? 'followBlueFollowers' : 'unfollowNonBlueV';
+    }
+    if (pageAutomation.unfollowNonBlueV) return 'unfollowNonBlueV';
+    if (pageAutomation.followBlueFollowers) return 'followBlueFollowers';
+    return '';
+  }
+
+  function normalizeRelationFlow(raw) {
+    const flow = raw && typeof raw === 'object' ? raw : {};
+    if (!RELATION_SPECS[flow.feature]) flow.feature = 'unfollowNonBlueV';
+    if (!Array.isArray(flow.queue)) flow.queue = [];
+    if (!Array.isArray(flow.processed)) flow.processed = [];
+    if (!flow.verifiedAt || typeof flow.verifiedAt !== 'object') flow.verifiedAt = {};
+    if (!flow.attempts || typeof flow.attempts !== 'object') flow.attempts = {};
+    if (typeof flow.phase !== 'string' || !flow.phase) flow.phase = 'loading';
+    if (typeof flow.lastError !== 'string') flow.lastError = '';
+    if (typeof flow.ownHandle !== 'string') flow.ownHandle = '';
+    if (!Number(flow.processedCount)) flow.processedCount = 0;
+    if (!Number(flow.nextAllowedAt)) flow.nextAllowedAt = 0;
+    return flow;
+  }
+
+  function readRelationFlow() {
+    if (relationFlow) return relationFlow;
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(RELATION_FLOW_KEY) || 'null');
+      relationFlow = raw && typeof raw === 'object' ? normalizeRelationFlow(raw) : null;
+    } catch (_) { relationFlow = null; }
+    return relationFlow;
+  }
+
+  function saveRelationFlow(flow) {
+    relationFlow = flow;
+    try {
+      if (flow) sessionStorage.setItem(RELATION_FLOW_KEY, JSON.stringify(flow));
+      else sessionStorage.removeItem(RELATION_FLOW_KEY);
+    } catch (_) {}
+    updateAutomationStatus();
+  }
+
+  function clearRelationFlow() {
+    relationFlow = null;
+    if (relationRunning) return; // 正在执行的点击流程结束后自行退出
+    try { sessionStorage.removeItem(RELATION_FLOW_KEY); } catch (_) {}
+    updateAutomationStatus();
+  }
+
+  function relationOwnHandle(flow) {
+    return validHandle(flow?.ownHandle) || validHandle(currentUserHandle());
+  }
+
+  function onRelationListPage(flow) {
+    const own = relationOwnHandle(flow);
+    const spec = RELATION_SPECS[flow?.feature];
+    if (!own || !spec) return false;
+    return location.pathname.replace(/\/+$/, '').toLowerCase() === `/${own}/${spec.listPath}`;
+  }
+
+  function relationListUrl(flow) {
+    const own = relationOwnHandle(flow);
+    const spec = RELATION_SPECS[flow?.feature];
+    if (!own || !spec) return '';
+    return `${location.origin}/${own}/${spec.listPath}`;
+  }
+
+  function createRelationFlow(feature) {
+    return normalizeRelationFlow({
+      feature,
+      ownHandle: validHandle(currentUserHandle()),
+      phase: 'loading',
+      queue: [],
+      processed: [],
+      verifiedAt: {},
+      attempts: {},
+      processedCount: 0,
+      lastError: '',
+      nextAllowedAt: 0,
+      createdAt: Date.now(),
+    });
+  }
+
+  // 仅在收到开关同步后开始，避免页面加载时用旧状态把已关闭流程重新拉起。
+  function startRelationFlow(feature) {
+    if (!relationFeatureActive(feature)) return;
+    const existing = readRelationFlow();
+    if (existing && existing.feature === feature && existing.phase !== 'error') return;
+    const flow = createRelationFlow(feature);
+    if (existing && existing.feature !== feature) {
+      for (const node of document.querySelectorAll('.xee-relation-highlight')) node.classList.remove('xee-relation-highlight');
+    }
+    saveRelationFlow(flow);
+    bridgeSend('XEE_LOG', { line: `${RELATION_SPECS[feature].label}：开始获取账号列表。` });
+    updateAutomationStatus();
+    void automationTick();
+  }
+
+  function fetchRelationPage(kind, handle, cursor = '') {
+    const type = kind === 'following' ? 'XEE_FX_FOLLOWING' : 'XEE_FX_FOLLOWERS';
+    const resultType = kind === 'following' ? 'XEE_FX_FOLLOWING_RESULT' : 'XEE_FX_FOLLOWERS_RESULT';
+    return requestBridge(type, { handle, count: RELATION_PAGE_SIZE, cursor: cursor || '' }, 22000).then((response) => {
+      if (!response || (response.type && response.type !== resultType)) return null;
+      if (!response.ok || !Array.isArray(response.users)) return null;
+      return { users: response.users, cursor: response.cursor || '' };
+    });
+  }
+
+  async function fetchRelationAccounts(flow, kind) {
+    const handle = relationOwnHandle(flow);
+    if (!handle) return { ok: false, error: '无法识别当前登录的 X 账号，请刷新页面后重试。' };
+    flow.ownHandle = handle;
+    const seen = new Set();
+    const accounts = [];
+    let cursor = '';
+    let pages = 0;
+    while (pages < RELATION_MAX_PAGES && accounts.length < RELATION_MAX_ITEMS) {
+      const page = await fetchRelationPage(kind, handle, cursor);
+      if (!page) {
+        if (!pages) return { ok: false, error: '获取账号列表失败，请稍后重试。' };
+        break;
+      }
+      pages += 1;
+      for (const raw of page.users) {
+        const accountHandle = validHandle(raw?.handle);
+        if (!accountHandle || seen.has(accountHandle)) continue;
+        seen.add(accountHandle);
+        accounts.push({ ...raw, handle: accountHandle });
+        if (accounts.length >= RELATION_MAX_ITEMS) break;
+      }
+      if (!page.cursor || page.cursor === cursor) break;
+      cursor = page.cursor;
+    }
+    if (!accounts.length) return { ok: false, error: '获取账号列表失败，请稍后重试。' };
+    return { ok: true, accounts };
+  }
+
+  function relationButtonState(button) {
+    // 'unfollow' = 按钮表示已处于关注状态（可点击取消关注）；'follow' = 未关注（可点击关注/回关）。
+    if (!button) return 'none';
+    const testId = String(button.getAttribute('data-testid') || '').toLowerCase();
+    const label = `${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''}`
+      .replace(/\s+/g, ' ').trim().toLowerCase();
+    const text = String(button.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const combined = `${label} ${text}`.trim();
+    const followingLabel = /\b(unfollow|following|requested|pending|follow[_-]?request)\b|フォロー中|申請中|팔로우 중|요청됨|已关注|已關注|关注中|關注中|正在关注|正在關注|已发送关注请求|已送出關注要求|待处理|待處理|siguiendo|abonné|suivi/.test(combined);
+    if (/unfollow|following|requested|pending|follow[_-]?request/.test(testId) || followingLabel) return 'unfollow';
+    if (/follow/.test(testId) || /^(?:follow|回关|回關|关注|關注|フォロー(?:バック)?|팔로우(?:백)?)(?:\s|$|@)/i.test(combined) || isFollowControl(button)) return 'follow';
+    return 'none';
+  }
+
+  function relationCardButton(container, want) {
+    if (!container?.querySelectorAll) return null;
+    const buttons = Array.from(container.querySelectorAll('button, [role="button"], a[role="button"]'));
+    return buttons.find((button) => (
+      !button.closest('.xee-heat-badge, .xee-ai-panel, .xee-leaderboard, .xee-automation-status')
+      && relationButtonState(button) === want
+      && isVisible(button)
+      && !button.disabled
+      && button.getAttribute('aria-disabled') !== 'true'
+    )) || null;
+  }
+
+  function relationSheetConfirmButton() {
+    const sheet = document.querySelector('[role="alertdialog"], [data-testid="SheetDialog"]');
+    if (!sheet) return null;
+    const direct = sheet.querySelector('[data-testid="confirmationSheetConfirm"]');
+    if (direct) return direct;
+    return Array.from(sheet.querySelectorAll('button, [role="button"]')).find((candidate) => (
+      /^(?:unfollow|取消关注|取消關注|取关|取消追蹤|取消追踪|フォロー解除|팔로우 취소|seguir|ne plus suivre|dejar de seguir)/i
+        .test(`${candidate.textContent || ''} ${candidate.getAttribute('aria-label') || ''}`.trim())
+    )) || null;
+  }
+
+  async function clickRelationAction(flow, handle, card, want) {
+    // want: 'unfollow'（取关）或 'follow'（回关）。按钮切换为相反状态才算成功。
+    const button = relationCardButton(card, want);
+    if (!button) return { ok: false, missing: true };
+    try { button.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+    button.click();
+    const opposite = want === 'unfollow' ? 'follow' : 'unfollow';
+    const deadline = Date.now() + 3400;
+    let confirmClicked = false;
+    while (Date.now() < deadline) {
+      await wait(80);
+      if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
+      const message = followRateLimitMessageFromUi();
+      if (message) { noteFollowRateLimit(message); return { ok: false, rateLimited: true }; }
+      const confirm = relationSheetConfirmButton();
+      if (confirm && !confirm.disabled && !confirmClicked) {
+        confirmClicked = true;
+        confirm.click();
+        continue;
+      }
+      const currentCard = findUserCardContainerOnPage(handle);
+      // 点击后该行已从列表移除（例如取关成功后 X 会立即移除该行）也视为成功。
+      if (!currentCard && !card.isConnected) return { ok: true };
+      if (relationCardButton(currentCard || card, opposite)) return { ok: true };
+    }
+    return { ok: false, pending: true };
+  }
+
+  function highlightRelationCard(handle) {
+    for (const node of document.querySelectorAll('.xee-relation-highlight')) node.classList.remove('xee-relation-highlight');
+    const card = findUserCardContainerOnPage(handle);
+    if (!card) return null;
+    const target = card.closest('[data-testid="UserCell"]') || card;
+    try { target.classList.add('xee-relation-highlight'); target.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+    return target;
+  }
+
+  async function processRelationTarget(flow, item) {
+    const spec = RELATION_SPECS[flow.feature];
+    const handle = validHandle(item?.handle);
+    if (!handle) return { ok: false, skipped: true, reason: 'invalid' };
+    if (ownHandleSet().has(handle)) return { ok: false, skipped: true, reason: 'own-account' };
+
+    // 操作前用资料接口复核蓝 V 状态，避免误取关蓝 V 或误回关非蓝 V。
+    // 无法读取资料时直接跳过该账号，不基于不完整的数据执行取消关注/关注。
+    const verifiedAt = Number(flow.verifiedAt[handle] || 0);
+    const verifiedFresh = verifiedAt > 0 && Date.now() - verifiedAt < RELATION_VERIFY_TTL_MS;
+    let profile = verifiedFresh ? cachedFollowProfile(handle) : null;
+    if (!profile) profile = await fetchFollowProfile(handle, { force: true }).catch(() => null);
+    if (!profile) return { ok: false, skipped: true, reason: 'profile-unavailable' };
+    flow.verifiedAt[handle] = Date.now();
+    const blueV = isBlueVCandidate(profile);
+    if (spec.targetIsBlue && !blueV) return { ok: false, skipped: true, reason: 'not-blue-v' };
+    if (!spec.targetIsBlue && blueV) return { ok: false, skipped: true, reason: 'is-blue-v' };
+
+    let card = findUserCardContainerOnPage(handle);
+    if (!card) {
+      // 列表是虚拟滚动的：滚到底部触发加载，然后再按 handle 重新定位。
+      try { window.scrollBy({ top: Math.max(320, Math.round(window.innerHeight * 0.7)), behavior: 'instant' }); } catch (_) {}
+      await wait(700);
+      if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
+      card = findUserCardContainerOnPage(handle);
+    }
+    if (!card) return { ok: false, reason: 'card-not-found' };
+    // 卡片上的蓝 V 标识与资料接口结果冲突时跳过，避免误操作。
+    const cardBlueV = userCardHasBlueVerification(card);
+    if (spec.targetIsBlue && !cardBlueV) {
+      return { ok: false, skipped: true, reason: '未能确认卡片上的蓝 V 标识，已跳过' };
+    }
+    if (!spec.targetIsBlue && cardBlueV) {
+      return { ok: false, skipped: true, reason: '卡片显示为蓝 V，已跳过' };
+    }
+
+    highlightRelationCard(handle);
+    setFollowAutomationStatusNotice(`正在${spec.verb} @${handle}…`, 12000);
+    const result = await clickRelationAction(flow, handle, card, spec.want);
+    if (result.cancelled) return { ok: false, cancelled: true };
+    if (result.rateLimited) {
+      flow.nextAllowedAt = Math.max(Number(flow.nextAllowedAt) || 0, Date.now() + followCooldownRemainingMs());
+      saveRelationFlow(flow);
+      return { ok: false, rateLimited: true };
+    }
+    if (result.pending) return { ok: false, reason: 'pending' };
+    if (!result.ok) return { ok: false, skipped: true, reason: 'button-missing' };
+    return { ok: true };
+  }
+
+  async function prepareRelationQueue(flow) {
+    const spec = RELATION_SPECS[flow.feature];
+    const fetched = await fetchRelationAccounts(flow, spec.listPath === 'following' ? 'following' : 'followers');
+    if (!fetched.ok) {
+      flow.phase = 'error';
+      flow.lastError = fetched.error || '获取账号列表失败，请稍后重试。';
+      flow.nextAllowedAt = Date.now() + 15000;
+      saveRelationFlow(flow);
+      setFollowAutomationStatusNotice(`${spec.label}：${flow.lastError}`, 6000);
+      return false;
+    }
+    const ownHandles = ownHandleSet();
+    const queue = [];
+    for (const account of fetched.accounts) {
+      const handle = validHandle(account.handle);
+      if (!handle || ownHandles.has(handle)) continue;
+      const blueV = isBlueVCandidate(account);
+      if (spec.targetIsBlue && !blueV) continue;
+      if (!spec.targetIsBlue && blueV) {
+        flow.verifiedAt[handle] = Date.now();
+        continue;
+      }
+      queue.push({ handle, blueV });
+    }
+    flow.queue = queue.slice(0, RELATION_MAX_ITEMS);
+    flow.phase = flow.queue.length ? 'queued' : 'empty';
+    flow.nextAllowedAt = 0;
+    saveRelationFlow(flow);
+    bridgeSend('XEE_LOG', { line: `${spec.label}：从 ${fetched.accounts.length} 个账号中筛选出 ${flow.queue.length} 个待处理账号。` });
+    if (!flow.queue.length) setFollowAutomationStatusNotice(`${spec.label}：${spec.empty}`, 8000);
+    return flow.queue.length > 0;
+  }
+
+  async function relationTick() {
+    if (relationRunning) return;
+    const feature = activeRelationFeature();
+    if (!feature) {
+      if (readRelationFlow()) clearRelationFlow();
+      return;
+    }
+    let flow = readRelationFlow();
+    if (!flow || flow.feature !== feature) {
+      const previous = flow;
+      flow = createRelationFlow(feature);
+      // 切换到另一个操作时清除上一个操作的高亮。
+      if (previous) for (const node of document.querySelectorAll('.xee-relation-highlight')) node.classList.remove('xee-relation-highlight');
+      saveRelationFlow(flow);
+    }
+    if (Date.now() < Number(flow.nextAllowedAt || 0)) return;
+    if (flow.phase === 'empty' || flow.phase === 'done') return;
+    relationRunning = true;
+    try {
+      if (flow.phase === 'loading' || flow.phase === 'error') {
+        const ready = await prepareRelationQueue(flow);
+        if (!ready || relationFlow !== flow) return;
+      }
+      if (relationFlow !== flow || !relationFeatureActive(flow.feature)) return;
+      if (!flow.queue.length) { flow.phase = 'done'; saveRelationFlow(flow); return; }
+
+      // 必须位于自己的关注/粉丝列表页才能点击官方按钮；否则导航过去（整页跳转，
+      // 队列存在 sessionStorage 中，页面重载后恢复并继续）。
+      if (!onRelationListPage(flow)) {
+        const target = relationListUrl(flow);
+        if (!target) {
+          flow.phase = 'error';
+          flow.lastError = '无法识别当前登录的 X 账号，请刷新页面后重试。';
+          saveRelationFlow(flow);
+          return;
+        }
+        flow.nextAllowedAt = Date.now() + 2500;
+        flow.listEnteredAt = 0;
+        saveRelationFlow(flow);
+        try { location.assign(target); } catch (_) { location.href = target; }
+        return;
+      }
+      const listReadyAt = Number(flow.listEnteredAt || 0);
+      if (!listReadyAt) {
+        // 等待列表页实际渲染出用户卡片后再开始点击，避免整页导航尚未完成就计时。
+        if (!findUserCardContainerOnPage(flow.queue[0].handle) && Date.now() - Number(flow.createdAt || 0) < 800) return;
+        flow.listEnteredAt = Date.now();
+        saveRelationFlow(flow);
+        return;
+      }
+      if (Date.now() - listReadyAt < 1200) return;
+
+      const item = flow.queue[0];
+      const outcome = await processRelationTarget(flow, item);
+      if (relationFlow !== flow) return;
+      if (outcome.cancelled) return;
+      if (outcome.rateLimited) return;
+      const spec = RELATION_SPECS[flow.feature];
+      if (outcome.ok) {
+        flow.queue.shift();
+        flow.processedCount = (Number(flow.processedCount) || 0) + 1;
+        flow.processed = [...flow.processed, { handle: item.handle, ok: true, at: Date.now() }].slice(-RELATION_MAX_ITEMS);
+        delete flow.attempts[item.handle];
+        flow.lastError = '';
+        flow.nextAllowedAt = Date.now() + followIntervalDelay();
+        setFollowAutomationStatusNotice(`已${spec.verb} @${item.handle}。`, 6500);
+        bridgeSend('XEE_LOG', { line: `${spec.label}：已${spec.verb} @${item.handle}。` });
+        await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() }).catch(() => {});
+        if (!flow.queue.length) {
+          flow.phase = 'done';
+          setFollowAutomationStatusNotice(`${spec.label}已完成，共处理 ${flow.processedCount} 个账号。`, 8000);
+        }
+        saveRelationFlow(flow);
+        return;
+      }
+      if (outcome.skipped) {
+        flow.queue.shift();
+        flow.processed = [...flow.processed, { handle: item.handle, ok: false, reason: outcome.reason || '', at: Date.now() }].slice(-RELATION_MAX_ITEMS);
+        delete flow.attempts[item.handle];
+        flow.nextAllowedAt = Date.now() + jitterDelay(350);
+        saveRelationFlow(flow);
+        return;
+      }
+      // pending / card-not-found 等暂时失败：保留队列项等待重试，连续失败过多则跳过。
+      flow.attempts[item.handle] = (Number(flow.attempts[item.handle]) || 0) + 1;
+      if (flow.attempts[item.handle] >= RELATION_MAX_ATTEMPTS) {
+        flow.queue.shift();
+        flow.processed = [...flow.processed, { handle: item.handle, ok: false, reason: outcome.reason || '', at: Date.now() }].slice(-RELATION_MAX_ITEMS);
+        delete flow.attempts[item.handle];
+      }
+      flow.lastError = outcome.reason || '';
+      flow.nextAllowedAt = Date.now() + (outcome.reason === 'pending' ? 2200 : 2600);
+      saveRelationFlow(flow);
+    } catch (error) {
+      bridgeSend('XEE_LOG', { line: `一键操作失败：${error.message || String(error)}` });
+      const current = readRelationFlow();
+      if (current) { current.lastError = error.message || String(error); current.nextAllowedAt = Date.now() + 3000; saveRelationFlow(current); }
+    } finally {
+      relationRunning = false;
+    }
+  }
+
+  function relationAutomationStatusText(flow) {
+    if (!flow) return '正在准备…';
+    const spec = RELATION_SPECS[flow.feature] || RELATION_SPECS.unfollowNonBlueV;
+    if (flow.phase === 'loading') return `${spec.label}：正在获取账号列表并筛选…`;
+    if (flow.phase === 'empty') return `${spec.label}：${spec.empty}`;
+    if (flow.phase === 'error') return `${spec.label}：${flow.lastError || '出错了，请稍后重试。'}`;
+    if (flow.phase === 'done') return `${spec.label}已完成，共处理 ${Number(flow.processedCount) || 0} 个账号。`;
+    const remaining = Array.isArray(flow.queue) ? flow.queue.length : 0;
+    const cooldown = followCooldownRemainingMs();
+    const cooldownText = cooldown > 0 ? ` · 冷却约 ${Math.ceil(cooldown / 1000)} 秒` : '';
+    const waiting = Number(flow.nextAllowedAt || 0) > Date.now()
+      ? ` · 等待 ${Math.ceil((Number(flow.nextAllowedAt) - Date.now()) / 1000)} 秒` : '';
+    return `${spec.label}：剩余 ${remaining} 个账号${cooldownText}${waiting}。`;
+  }
+
   async function processVisibleFollowMatches() {
     if (!settings.autoFollow || pageAutomation.autoFollowFull
       || followCooldownRemainingMs() > 0 || Date.now() < nextVisibleFollowAt) return false;
@@ -5090,6 +5597,15 @@
     updateAutomationStatus();
     if (automationRunning || !document.body) return;
 
+    if (activeRelationFeature()) {
+      automationRunning = true;
+      try { await relationTick(); }
+      catch (error) { bridgeSend('XEE_LOG', { line: `一键操作失败：${error.message || String(error)}` }); }
+      finally { automationRunning = false; }
+      return;
+    }
+    if (readRelationFlow()) clearRelationFlow();
+
     const activeFollow = pageAutomation.autoFollowFull || settings.autoFollow;
     if (activeFollow) {
       automationRunning = true;
@@ -5122,7 +5638,8 @@
   }
 
   function automationTickIntervalMs() {
-    const followEnabled = settings.autoFollow || pageAutomation.autoFollowFull;
+    const followEnabled = settings.autoFollow || pageAutomation.autoFollowFull
+      || pageAutomation.unfollowNonBlueV || pageAutomation.followBlueFollowers;
     if (!followEnabled) return 1800;
     return Math.max(100, Math.min(1800, configuredTimeMs(settings.followIntervalMs, 250)));
   }

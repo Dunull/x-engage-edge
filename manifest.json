@@ -1,11 +1,28 @@
 {
   "manifest_version": 3,
-  "name": "X Engage Edge",
-  "short_name": "X Engage",
-  "version": "1.0.0",
-  "description": "X 热度徽章与本页帖子流速榜 + 回复框 AI 生成 + 可选回复时点赞、自动草稿与关注。支持 Microsoft Edge / Chrome。",
+  "name": "X-Engaga-Astrove",
+  "short_name": "Astrove",
+  "version": "1.1.0",
+  "description": "X 热度徽章与本页帖子流速榜 + 回复框 AI 生成 + 可选回复时点赞、自动草稿、关注与批量回关/取关。支持 Chrome / Edge / Firefox（含 Firefox Android）。",
   "default_locale": "zh_CN",
-  "permissions": ["storage"],
+  "minimum_chrome_version": "121",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "x-engaga-astrove@dunull.github.io",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
+    }
+  },
+  "permissions": [
+    "storage"
+  ],
   "optional_host_permissions": [
     "https://*/*",
     "http://*/*"
@@ -32,11 +49,14 @@
     "http://localhost:11434/*"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "scripts": [
+      "background.js"
+    ]
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "X Engage Edge 设置",
+    "default_title": "X-Engaga-Astrove 设置",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -50,29 +70,50 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://x.com/*", "https://pro.x.com/*"],
-      "js": ["bridge.js"],
+      "matches": [
+        "https://x.com/*",
+        "https://pro.x.com/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
       "run_at": "document_start"
     },
     {
-      "matches": ["https://x.com/*", "https://pro.x.com/*"],
-      "js": ["lib/net-hook.js", "lib/xct.js", "lib/grok.js", "content.js"],
-      "css": ["styles.css"],
+      "matches": [
+        "https://x.com/*",
+        "https://pro.x.com/*"
+      ],
+      "js": [
+        "lib/net-hook.js",
+        "lib/xct.js",
+        "lib/grok.js",
+        "content.js"
+      ],
+      "css": [
+        "styles.css"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     }
   ],
   "commands": {
     "toggle-auto-like": {
-      "suggested_key": { "default": "Alt+Shift+L" },
+      "suggested_key": {
+        "default": "Alt+Shift+L"
+      },
       "description": "开关回复时自动点赞"
     },
     "toggle-auto-reply": {
-      "suggested_key": { "default": "Alt+Shift+R" },
+      "suggested_key": {
+        "default": "Alt+Shift+R"
+      },
       "description": "开关自动回复草稿"
     },
     "run-active-post": {
-      "suggested_key": { "default": "Alt+Shift+P" },
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
       "description": "为当前帖子打开回复框并生成草稿"
     }
   }

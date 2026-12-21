@@ -1,5 +1,8 @@
-// X Engage Edge — background service worker
+// X-Engaga-Astrove — background service worker
 // 设置/每日状态留在扩展进程；第三方 AI 请求从此处发出，页面脚本不会接触 API Key。
+// Firefox MV3 以 event page 运行（background.scripts），Chrome/Edge 以 service worker 运行。
+
+const ext = typeof browser !== 'undefined' ? browser : chrome;
 
 const DEFAULT_SETTINGS = {
   trending: 1000,
@@ -27,6 +30,7 @@ const DEFAULT_SETTINGS = {
   autoLike: false,
   autoReplyDraft: false,
   dailyLikeLimit: 100,
+  dailyReplyLimit: 50,
   chineseOnly: true,
   afterReplyLikeWaitMinMs: 2000,
   afterReplyLikeWaitMaxMs: 5000,
@@ -53,7 +57,12 @@ const DEFAULT_SETTINGS = {
 
 const LEGACY_DEFAULT_AI_SYSTEM_PROMPT = '你是 X 上的普通用户。按照用户指令生成自然、具体、可直接发布的候选回复；只输出候选回复正文，不要解释。';
 const PAGE_AUTOMATION_STORAGE_KEY = 'xeePageAutomationByTab';
-const PAGE_AUTOMATION_DEFAULTS = { autoReplyFull: false, autoFollowFull: false };
+const PAGE_AUTOMATION_DEFAULTS = {
+  autoReplyFull: false,
+  autoFollowFull: false,
+  unfollowNonBlueV: false,
+  followBlueFollowers: false,
+};
 const PAGE_AUTOMATION_FEATURES = new Set(Object.keys(PAGE_AUTOMATION_DEFAULTS));
 let pageAutomationQueue = Promise.resolve();
 
@@ -76,12 +85,12 @@ function queueDailyMutation(operation) {
 
 async function getSettings() {
   const syncKeys = [...Object.keys(DEFAULT_SETTINGS), 'wiltedThreshold'];
-  const sync = await chrome.storage.sync.get(syncKeys);
-  const local = await chrome.storage.local.get(['aiApiKey']);
+  const sync = await ext.storage.sync.get(syncKeys);
+  const local = await ext.storage.local.get(['aiApiKey']);
   const merged = { ...DEFAULT_SETTINGS, ...sync };
   if (merged.aiSysPrompt === LEGACY_DEFAULT_AI_SYSTEM_PROMPT) {
     merged.aiSysPrompt = DEFAULT_SETTINGS.aiSysPrompt;
-    await chrome.storage.sync.set({ aiSysPrompt: DEFAULT_SETTINGS.aiSysPrompt });
+    await ext.storage.sync.set({ aiSysPrompt: DEFAULT_SETTINGS.aiSysPrompt });
   }
   // Keep existing installs' configured cutoff when upgrading from the former
   // heat-score setting; its new meaning is views per hour.
@@ -96,8 +105,8 @@ async function getSettings() {
 
 async function saveSettings(patch) {
   const { aiApiKey, ...rest } = patch || {};
-  await chrome.storage.sync.set(rest);
-  if (aiApiKey !== undefined) await chrome.storage.local.set({ aiApiKey: String(aiApiKey || '') });
+  await ext.storage.sync.set(rest);
+  if (aiApiKey !== undefined) await ext.storage.local.set({ aiApiKey: String(aiApiKey || '') });
   return getSettings();
 }
 
@@ -130,16 +139,19 @@ async function handlePageAutomationRequest(message, sender) {
   if (action === 'toggle' && !PAGE_AUTOMATION_FEATURES.has(feature)) throw new Error('无效的本页自动化功能。');
 
   return queuePageAutomationTask(async () => {
-    const stored = await chrome.storage.session.get([PAGE_AUTOMATION_STORAGE_KEY]);
+    const stored = await ext.storage.session.get([PAGE_AUTOMATION_STORAGE_KEY]);
     const allStates = stored[PAGE_AUTOMATION_STORAGE_KEY] || {};
     const tabKey = String(tabId);
     const status = { ...PAGE_AUTOMATION_DEFAULTS, ...(allStates[tabKey] || {}) };
     if (action === 'toggle') {
       const nextValue = !status[feature];
       status[feature] = nextValue;
-      if (!status.autoReplyFull && !status.autoFollowFull) delete allStates[tabKey];
+      // 「一键取关」与「一键回关」共用同一套页面队列，同一时间只允许启用其中一个。
+      const relationPair = { unfollowNonBlueV: 'followBlueFollowers', followBlueFollowers: 'unfollowNonBlueV' };
+      if (nextValue && relationPair[feature]) status[relationPair[feature]] = false;
+      if (!Object.values(status).some(Boolean)) delete allStates[tabKey];
       else allStates[tabKey] = status;
-      await chrome.storage.session.set({ [PAGE_AUTOMATION_STORAGE_KEY]: allStates });
+      await ext.storage.session.set({ [PAGE_AUTOMATION_STORAGE_KEY]: allStates });
     }
     return { ok: true, status };
   });
@@ -147,11 +159,11 @@ async function handlePageAutomationRequest(message, sender) {
 
 async function clearPageAutomationForTab(tabId) {
   return queuePageAutomationTask(async () => {
-    const stored = await chrome.storage.session.get([PAGE_AUTOMATION_STORAGE_KEY]);
+    const stored = await ext.storage.session.get([PAGE_AUTOMATION_STORAGE_KEY]);
     const allStates = stored[PAGE_AUTOMATION_STORAGE_KEY] || {};
     if (!Object.prototype.hasOwnProperty.call(allStates, String(tabId))) return;
     delete allStates[String(tabId)];
-    await chrome.storage.session.set({ [PAGE_AUTOMATION_STORAGE_KEY]: allStates });
+    await ext.storage.session.set({ [PAGE_AUTOMATION_STORAGE_KEY]: allStates });
   });
 }
 
@@ -168,19 +180,19 @@ function formatLastAiRequest(value) {
 }
 
 async function getStatus() {
-  const local = await chrome.storage.local.get(['daily', 'lastAiReq', 'lastAiResp', 'lastAiName', 'logs', 'followCooldownUntil']);
+  const local = await ext.storage.local.get(['daily', 'lastAiReq', 'lastAiResp', 'lastAiName', 'logs', 'followCooldownUntil']);
   const normalizedAiRequest = normalizeLastAiRequest(local.lastAiReq);
   if (normalizedAiRequest && normalizedAiRequest !== local.lastAiReq) {
-    await chrome.storage.local.set({ lastAiReq: normalizedAiRequest });
+    await ext.storage.local.set({ lastAiReq: normalizedAiRequest });
   }
   const lastAiReq = formatLastAiRequest(normalizedAiRequest);
   let daily = local.daily || {};
   if (daily.date !== todayKey()) {
     daily = await queueDailyMutation(async () => {
-      const { daily: latest } = await chrome.storage.local.get(['daily']);
+      const { daily: latest } = await ext.storage.local.get(['daily']);
       if (latest?.date === todayKey()) return latest;
       const reset = createDailyRecord();
-      await chrome.storage.local.set({ daily: reset });
+      await ext.storage.local.set({ daily: reset });
       return reset;
     });
   }
@@ -201,19 +213,19 @@ async function getStatus() {
 
 async function startFollowCooldown(reason = '') {
   const now = Date.now();
-  const { followCooldownUntil: existing = 0 } = await chrome.storage.local.get(['followCooldownUntil']);
+  const { followCooldownUntil: existing = 0 } = await ext.storage.local.get(['followCooldownUntil']);
   const until = Math.max(Number(existing) || 0, now + 120000);
-  await chrome.storage.local.set({ followCooldownUntil: until });
+  await ext.storage.local.set({ followCooldownUntil: until });
   await appendLog(`检测到关注限流，暂停自动关注 2 分钟${reason ? `（${String(reason).slice(0, 120)}）` : ''}。`);
   return until;
 }
 
 async function appendLog(line) {
-  const { logs } = await chrome.storage.local.get(['logs']);
+  const { logs } = await ext.storage.local.get(['logs']);
   const arr = Array.isArray(logs) ? logs : [];
   arr.push(`${new Date().toLocaleTimeString()}  ${line}`);
   while (arr.length > 200) arr.shift();
-  await chrome.storage.local.set({ logs: arr });
+  await ext.storage.local.set({ logs: arr });
 }
 
 function sanitizeAiEndpoint(endpoint) {
@@ -235,7 +247,7 @@ async function recordLastAiRequest(request) {
   if (text.length > 100000) {
     text = JSON.stringify({ truncated: true, preview: text.slice(0, 99000) }, null, 2);
   }
-  await chrome.storage.local.set({ lastAiReq: text });
+  await ext.storage.local.set({ lastAiReq: text });
 }
 
 function validTweetId(tweetId) {
@@ -250,7 +262,7 @@ async function bumpDaily(kind, tweetId, targetId = '') {
     if (!validTweetId(tweetId)) throw new Error('无效的帖子 ID。');
   }
   return queueDailyMutation(async () => {
-    const { daily } = await chrome.storage.local.get(['daily']);
+    const { daily } = await ext.storage.local.get(['daily']);
     const d = daily && daily.date === todayKey() ? daily : createDailyRecord();
     if (kind === 'reply') d.replyCount = (d.replyCount || 0) + 1;
     if (kind === 'draft') d.draftCount = (d.draftCount || 0) + 1;
@@ -270,7 +282,7 @@ async function bumpDaily(kind, tweetId, targetId = '') {
       d.done[tweetId] = previous && typeof previous === 'object' ? previous : (previous ? { done: true } : {});
       d.done[tweetId][kind || 'done'] = true;
     }
-    await chrome.storage.local.set({ daily: d });
+    await ext.storage.local.set({ daily: d });
     return d;
   });
 }
@@ -278,19 +290,19 @@ async function bumpDaily(kind, tweetId, targetId = '') {
 async function markDone(tweetId, kind = 'done') {
   if (!validTweetId(tweetId) || !['done', 'like', 'draft', 'reply', 'follow'].includes(kind)) return;
   return queueDailyMutation(async () => {
-    const { daily } = await chrome.storage.local.get(['daily']);
+    const { daily } = await ext.storage.local.get(['daily']);
     const d = daily && daily.date === todayKey() ? daily : createDailyRecord();
     d.done = d.done || {};
     const previous = d.done[tweetId];
     d.done[tweetId] = previous && typeof previous === 'object' ? previous : (previous ? { done: true } : {});
     d.done[tweetId][kind || 'done'] = true;
-    await chrome.storage.local.set({ daily: d });
+    await ext.storage.local.set({ daily: d });
   });
 }
 
 async function isDone(tweetId, kind = 'done') {
   if (!validTweetId(tweetId) || !['done', 'like', 'draft', 'reply', 'follow'].includes(kind)) return false;
-  const { daily } = await chrome.storage.local.get(['daily']);
+  const { daily } = await ext.storage.local.get(['daily']);
   if (!daily || daily.date !== todayKey()) return false;
   const value = daily.done && daily.done[tweetId];
   if (value && typeof value === 'object') return !!value[kind || 'done'];
@@ -305,7 +317,7 @@ async function enforceAiRateLimit(sender) {
     throw new Error('AI 请求只允许来自 X 主页面。');
   }
   const now = Date.now();
-  const { aiRateLimits = {} } = await chrome.storage.local.get(['aiRateLimits']);
+  const { aiRateLimits = {} } = await ext.storage.local.get(['aiRateLimits']);
   const key = String(sender.tab.id);
   const times = (Array.isArray(aiRateLimits[key]) ? aiRateLimits[key] : []).filter((time) => now - time < 60000);
   if (times.length >= 5) throw new Error('AI 请求过于频繁，请稍等一分钟后再试。');
@@ -317,7 +329,7 @@ async function enforceAiRateLimit(sender) {
   }
   next[key] = times;
   const keep = Object.entries(next).slice(-30);
-  await chrome.storage.local.set({ aiRateLimits: Object.fromEntries(keep) });
+  await ext.storage.local.set({ aiRateLimits: Object.fromEntries(keep) });
 }
 
 // ---------- AI providers (API keys stay in extension storage) -------------
@@ -436,7 +448,7 @@ async function askPollinations(settings, system, user) {
     seed,
     private: true,
   };
-  const endpoint = 'https://text.pollinations.ai/openai?referrer=x-engage-edge';
+  const endpoint = 'https://text.pollinations.ai/openai?referrer=x-engaga-astrove';
   await recordLastAiRequest({
     provider: 'Pollinations',
     method: 'POST',
@@ -464,13 +476,13 @@ async function runAiPrompt(settings, system, user) {
     try {
       const text = await fn();
       if (text) {
-        await chrome.storage.local.set({ lastAiName: name, lastAiResp: text });
+        await ext.storage.local.set({ lastAiName: name, lastAiResp: text });
         return text;
       }
-      await chrome.storage.local.set({ lastAiName: `${name} ✕` });
+      await ext.storage.local.set({ lastAiName: `${name} ✕` });
       return '';
     } catch (error) {
-      await chrome.storage.local.set({ lastAiName: `${name} ✕` });
+      await ext.storage.local.set({ lastAiName: `${name} ✕` });
       await appendLog(`AI 失败 (${name}) ${error.message}`);
       throw error;
     }
@@ -502,7 +514,7 @@ async function runAiPrompt(settings, system, user) {
 // 内容脚本无需直接跨域访问。该 API 有 1-2 秒 CDN 缓存，因此仅用于关注筛选。
 const FX_API_BASE = 'https://api.fxtwitter.com';
 const FX_API_TIMEOUT_MS = 15000;
-const FX_API_USER_AGENT = 'XEngageEdge/1.0 (Chrome Extension; +https://github.com/Dunull/x-engage-edge)';
+const FX_API_USER_AGENT = 'XEngagaAstrove/1.1 (Chrome/Firefox Extension; +https://github.com/Dunull/x-engage-edge)';
 const FX_HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
 
 function normalizeFxProfile(user) {
@@ -563,11 +575,13 @@ async function fxFetchProfile(handle) {
   return null;
 }
 
-async function fxFetchFollowers(handle, count = 100) {
+async function fxFetchRelationList(handle, relation, count = 100, cursor = '') {
   const normalized = String(handle || '').replace(/^@/, '');
   if (!FX_HANDLE_RE.test(normalized)) throw new Error('无效的 X 用户名。');
+  if (!['followers', 'following'].includes(relation)) throw new Error('无效的关系列表类型。');
   const pageCount = Math.max(1, Math.min(100, Number(count) || 100));
-  const url = `${FX_API_BASE}/2/profile/${encodeURIComponent(normalized)}/followers?count=${pageCount}`;
+  const cursorParam = cursor ? `&cursor=${encodeURIComponent(String(cursor).slice(0, 400))}` : '';
+  const url = `${FX_API_BASE}/2/profile/${encodeURIComponent(normalized)}/${relation}?count=${pageCount}${cursorParam}`;
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (attempt) await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
@@ -590,21 +604,29 @@ async function fxFetchFollowers(handle, count = 100) {
         ? payload.results
         : Array.isArray(payload.users) ? payload.users : [];
       const users = rawUsers.map(normalizeFxProfile).filter(Boolean);
-      const cursor = payload.cursor?.bottom || payload.cursor || null;
-      return { users, cursor: typeof cursor === 'string' ? cursor : null };
+      const nextCursor = payload.cursor?.bottom || payload.cursor || null;
+      return { users, cursor: typeof nextCursor === 'string' ? nextCursor : null };
     } catch (error) {
       lastError = error;
     } finally {
       clearTimeout(timer);
     }
   }
-  if (lastError) console.warn('[XEE] FxTwitter followers failed:', lastError.message || lastError);
+  if (lastError) console.warn(`[XEE] FxTwitter ${relation} failed:`, lastError.message || lastError);
   return null;
 }
 
-chrome.runtime.onInstalled.addListener(async () => {
+async function fxFetchFollowers(handle, count = 100, cursor = '') {
+  return fxFetchRelationList(handle, 'followers', count, cursor);
+}
+
+async function fxFetchFollowing(handle, count = 100, cursor = '') {
+  return fxFetchRelationList(handle, 'following', count, cursor);
+}
+
+ext.runtime.onInstalled.addListener(async () => {
   const keys = [...Object.keys(DEFAULT_SETTINGS), 'leaderboardAutoEnabled', 'wiltedThreshold'];
-  const existing = await chrome.storage.sync.get(keys);
+  const existing = await ext.storage.sync.get(keys);
   const shouldEnableLeaderboard = existing.leaderboardAutoEnabled !== true;
   // Migrate values that were still set to the prior defaults; preserve other user choices.
   const storedLowThreshold = Number(existing.lowVelocityThreshold);
@@ -624,7 +646,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   const aiModel = existing.aiModel === 'gemini-2.5-flash'
     ? 'gemini-3.5-flash-lite'
     : existing.aiModel || DEFAULT_SETTINGS.aiModel;
-  await chrome.storage.sync.set({
+  await ext.storage.sync.set({
     ...DEFAULT_SETTINGS,
     ...existing,
     lowVelocityThreshold,
@@ -637,17 +659,17 @@ chrome.runtime.onInstalled.addListener(async () => {
   });
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+ext.tabs.onRemoved.addListener((tabId) => {
   clearPageAutomationForTab(tabId).catch((error) => console.warn('[XEE] 清理本页自动化状态失败', error));
 });
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+ext.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.url && !isSupportedXPageUrl(changeInfo.url)) {
     clearPageAutomationForTab(tabId).catch((error) => console.warn('[XEE] 清理本页自动化状态失败', error));
   }
 });
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     try {
       if (message.type === 'XEE_GET_PAGE_AUTOMATION' || message.type === 'XEE_TOGGLE_PAGE_AUTOMATION') {
@@ -666,8 +688,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const profile = await fxFetchProfile(message.handle);
         sendResponse(profile ? { ok: true, profile } : { ok: false, error: '未能获取该账号资料。' });
       } else if (message.type === 'XEE_FX_FOLLOWERS') {
-        const result = await fxFetchFollowers(message.handle, message.count);
+        const result = await fxFetchFollowers(message.handle, message.count, message.cursor || '');
         sendResponse(result ? { ok: true, users: result.users, cursor: result.cursor } : { ok: false, error: '未能获取关注者列表。' });
+      } else if (message.type === 'XEE_FX_FOLLOWING') {
+        const result = await fxFetchFollowing(message.handle, message.count, message.cursor || '');
+        sendResponse(result ? { ok: true, users: result.users, cursor: result.cursor } : { ok: false, error: '未能获取关注中列表。' });
       } else if (message.type === 'XEE_AI_GENERATE') {
         await enforceAiRateLimit(sender);
         const current = await getSettings();
@@ -703,7 +728,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             : { provider: String(message.name || 'AI').slice(0, 50), prompt: text };
           await recordLastAiRequest(request);
         }
-        if (message.stage === 'response') await chrome.storage.local.set({ lastAiName: String(message.name || 'AI').slice(0, 50), lastAiResp: text });
+        if (message.stage === 'response') await ext.storage.local.set({ lastAiName: String(message.name || 'AI').slice(0, 50), lastAiResp: text });
         sendResponse({ ok: true });
       } else if (message.type === 'XEE_LOG') {
         await appendLog(String(message.line || '').slice(0, 500));
@@ -717,7 +742,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } else if (message.type === 'XEE_IS_DONE') {
         sendResponse({ ok: true, done: await isDone(message.tweetId, message.kind || 'done') });
       } else if (message.type === 'XEE_RESET_DAILY') {
-        await queueDailyMutation(() => chrome.storage.local.set({ daily: createDailyRecord() }));
+        await queueDailyMutation(() => ext.storage.local.set({ daily: createDailyRecord() }));
         sendResponse({ ok: true });
       } else {
         sendResponse({ ok: false, error: '未知请求类型。' });
@@ -729,7 +754,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-chrome.commands.onCommand.addListener(async (command) => {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.id) chrome.tabs.sendMessage(tab.id, { type: 'XEE_COMMAND', command }).catch(() => {});
+ext.commands.onCommand.addListener(async (command) => {
+  const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id) ext.tabs.sendMessage(tab.id, { type: 'XEE_COMMAND', command }).catch(() => {});
 });
