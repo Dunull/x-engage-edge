@@ -40,9 +40,10 @@ const DEFAULT_SETTINGS = {
   humanIdleMinMs: 300000,
   humanIdleMaxMs: 600000,
   followIntervalMs: 250,
+  followMaxFollowers: 5000,
+  followMinRatioPercent: 80,
   ownHandles: '',
   blockedUserIds: '',
-  followTarget: '',
   autoFollow: false,
   leaderboardEnabled: true,
   leaderboardCount: 10,
@@ -135,11 +136,6 @@ async function handlePageAutomationRequest(message, sender) {
     const status = { ...PAGE_AUTOMATION_DEFAULTS, ...(allStates[tabKey] || {}) };
     if (action === 'toggle') {
       const nextValue = !status[feature];
-      if (feature === 'autoFollowFull' && nextValue) {
-        const current = await getSettings();
-        const targets = String(current.followTarget || '').normalize('NFKC').split(/[,;\n]+/u).map((value) => value.trim()).filter(Boolean);
-        if (!targets.length) throw new Error('请先在自动化设置中填写至少一个关注匹配字符。');
-      }
       status[feature] = nextValue;
       if (!status.autoReplyFull && !status.autoFollowFull) delete allStates[tabKey];
       else allStates[tabKey] = status;
@@ -500,6 +496,112 @@ async function runAiPrompt(settings, system, user) {
   throw new Error('所有 AI 服务商均不可用，请检查设置。');
 }
 
+// ---------- FxTwitter profile helpers (public API; no API key) ----------
+// 参考用户提供的 scan_bluev.py：api.fxtwitter.com/2/profile/<handle> 返回粉丝/关注数
+// 与认证信息，/2/profile/<handle>/followers 返回关注者列表。请求从扩展进程发出，
+// 内容脚本无需直接跨域访问。该 API 有 1-2 秒 CDN 缓存，因此仅用于关注筛选。
+const FX_API_BASE = 'https://api.fxtwitter.com';
+const FX_API_TIMEOUT_MS = 15000;
+const FX_API_USER_AGENT = 'XEngageEdge/1.0 (Chrome Extension; +https://github.com/Dunull/x-engage-edge)';
+const FX_HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
+
+function normalizeFxProfile(user) {
+  if (!user || typeof user !== 'object') return null;
+  const screenName = String(user.screen_name || user.handle || '').replace(/^@/, '');
+  if (!FX_HANDLE_RE.test(screenName)) return null;
+  const verification = user.verification || {};
+  const verified = Boolean(verification.verified || user.verified);
+  const verifiedType = verification.type || null;
+  // 注意：APIUser 的 `followers` 是当前用户自己的粉丝数，而关系列表里的
+  // 每个条目同样带有该用户的 followers/following，因此可复用同一字段名。
+  return {
+    handle: screenName,
+    name: String(user.name || ''),
+    followers: Math.max(0, Number(user.followers) || 0),
+    following: Math.max(0, Number(user.following) || 0),
+    verified,
+    verifiedType,
+    protected: Boolean(user.protected),
+    description: String(user.description || user.raw_description?.text || ''),
+    joined: String(user.joined || ''),
+  };
+}
+
+async function fxFetchProfile(handle) {
+  const normalized = String(handle || '').replace(/^@/, '');
+  if (!FX_HANDLE_RE.test(normalized)) throw new Error('无效的 X 用户名。');
+  const url = `${FX_API_BASE}/2/profile/${encodeURIComponent(normalized)}`;
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FX_API_TIMEOUT_MS);
+    try {
+      const response = await fetch(url, {
+        headers: { 'user-agent': FX_API_USER_AGENT, accept: 'application/json' },
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let payload = null;
+      try { payload = JSON.parse(text); } catch (_) {}
+      if (!response.ok || !payload) {
+        lastError = new Error(`FxTwitter HTTP ${response.status}`);
+        continue;
+      }
+      if (Number(payload.code) !== 200 || !payload.user) {
+        // 404 / 403 / suspended 等业务错误：该账号无法获取资料，重试没有意义。
+        return null;
+      }
+      return normalizeFxProfile(payload.user);
+    } catch (error) {
+      lastError = error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  if (lastError) console.warn('[XEE] FxTwitter profile failed:', lastError.message || lastError);
+  return null;
+}
+
+async function fxFetchFollowers(handle, count = 100) {
+  const normalized = String(handle || '').replace(/^@/, '');
+  if (!FX_HANDLE_RE.test(normalized)) throw new Error('无效的 X 用户名。');
+  const pageCount = Math.max(1, Math.min(100, Number(count) || 100));
+  const url = `${FX_API_BASE}/2/profile/${encodeURIComponent(normalized)}/followers?count=${pageCount}`;
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FX_API_TIMEOUT_MS);
+    try {
+      const response = await fetch(url, {
+        headers: { 'user-agent': FX_API_USER_AGENT, accept: 'application/json' },
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let payload = null;
+      try { payload = JSON.parse(text); } catch (_) {}
+      if (!response.ok || !payload) {
+        lastError = new Error(`FxTwitter HTTP ${response.status}`);
+        continue;
+      }
+      if (Number(payload.code) !== 200) return { users: [], cursor: null };
+      const rawUsers = Array.isArray(payload.results)
+        ? payload.results
+        : Array.isArray(payload.users) ? payload.users : [];
+      const users = rawUsers.map(normalizeFxProfile).filter(Boolean);
+      const cursor = payload.cursor?.bottom || payload.cursor || null;
+      return { users, cursor: typeof cursor === 'string' ? cursor : null };
+    } catch (error) {
+      lastError = error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  if (lastError) console.warn('[XEE] FxTwitter followers failed:', lastError.message || lastError);
+  return null;
+}
+
 chrome.runtime.onInstalled.addListener(async () => {
   const keys = [...Object.keys(DEFAULT_SETTINGS), 'leaderboardAutoEnabled', 'wiltedThreshold'];
   const existing = await chrome.storage.sync.get(keys);
@@ -560,6 +662,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } else if (message.type === 'XEE_FOLLOW_RATE_LIMIT') {
         const followCooldownUntil = await startFollowCooldown(String(message.reason || ''));
         sendResponse({ ok: true, followCooldownUntil });
+      } else if (message.type === 'XEE_FX_PROFILE') {
+        const profile = await fxFetchProfile(message.handle);
+        sendResponse(profile ? { ok: true, profile } : { ok: false, error: '未能获取该账号资料。' });
+      } else if (message.type === 'XEE_FX_FOLLOWERS') {
+        const result = await fxFetchFollowers(message.handle, message.count);
+        sendResponse(result ? { ok: true, users: result.users, cursor: result.cursor } : { ok: false, error: '未能获取关注者列表。' });
       } else if (message.type === 'XEE_AI_GENERATE') {
         await enforceAiRateLimit(sender);
         const current = await getSettings();

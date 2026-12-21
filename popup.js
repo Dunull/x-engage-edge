@@ -36,9 +36,10 @@ const DEFAULTS = {
   humanIdleMinMs: 300000,
   humanIdleMaxMs: 600000,
   followIntervalMs: 250,
+  followMaxFollowers: 5000,
+  followMinRatioPercent: 80,
   ownHandles: '',
   blockedUserIds: '',
-  followTarget: '',
   autoFollow: false,
   leaderboardEnabled: true,
   leaderboardCount: 10,
@@ -76,16 +77,6 @@ function applyPopupFontScale(value = settings.uiFontScale) {
     const variable = `--xee-font-size-${String(size).replace('.', '-')}px`;
     document.documentElement.style.setProperty(variable, `${Math.round(size * scale * 10) / 10}px`);
   }
-}
-
-function parseFollowTargets(value) {
-  return Array.from(new Set(String(value || '').normalize('NFKC').split(/[,;\n]+/u)
-    .map((part) => part.trim().replace(/\s+/g, ' ').toLocaleLowerCase())
-    .filter(Boolean)));
-}
-
-function hasFollowTargets(value) {
-  return parseFollowTargets(value).length > 0;
 }
 
 function applyPopupTheme(mode = 'system') {
@@ -218,8 +209,6 @@ async function refreshPageAutomationStatus(tab = null) {
     pageAutomationAvailable = false;
   }
   updatePageAutomationUi();
-  $('follow-target-warning').hidden = hasFollowTargets($('follow-target')?.value || settings.followTarget)
-    || !($('auto-follow')?.checked || pageAutomationStatus.autoFollowFull);
   return pageAutomationStatus;
 }
 
@@ -281,7 +270,8 @@ function fillForm() {
   setDurationValue('human-idle-min', settings.humanIdleMinMs, 1000);
   setDurationValue('human-idle-max', settings.humanIdleMaxMs, 1000);
   setValue('auto-follow', settings.autoFollow);
-  setValue('follow-target', settings.followTarget);
+  setValue('follow-max-followers', settings.followMaxFollowers);
+  setValue('follow-min-ratio', settings.followMinRatioPercent);
   setDurationValue('follow-interval', settings.followIntervalMs, 1000);
   setValue('leaderboard-enabled', settings.leaderboardEnabled);
   setValue('leaderboard-count', settings.leaderboardCount);
@@ -292,7 +282,6 @@ function fillForm() {
   setValue('low-velocity-threshold', settings.lowVelocityThreshold);
   setValue('badge-style', settings.badgeStyle);
   updateKeyState();
-  $('follow-target-warning').hidden = !((settings.autoFollow || pageAutomationStatus.autoFollowFull) && !hasFollowTargets(settings.followTarget));
   renderTemplatePicker();
   updateProviderFields();
   updateOverviewStatus();
@@ -513,7 +502,8 @@ function buildAutomationPatch() {
     humanIdleMinMs: Math.max(10, seconds('human-idle-min', 300000)),
     humanIdleMaxMs: Math.max(10, seconds('human-idle-max', 600000)),
     autoFollow: $('auto-follow').checked,
-    followTarget: $('follow-target').value.trim(),
+    followMaxFollowers: Math.max(1, Math.min(1000000, Math.round(number('follow-max-followers', 5000)))),
+    followMinRatioPercent: Math.max(0, Math.min(1000, Math.round(number('follow-min-ratio', 80)))),
     followIntervalMs: Math.max(10, Math.min(3600000, seconds('follow-interval', 250))),
   };
 }
@@ -570,21 +560,12 @@ async function flushAutoSave(group) {
   autoSaveTimers.delete(group);
   if (!settingsLoaded) return;
 
-  let patch = buildAutoSavePatch(group);
+  const patch = buildAutoSavePatch(group);
   saveErrorMessage = '';
-  if (group === 'automation' && patch.autoFollow && !hasFollowTargets(patch.followTarget)) {
-    patch = { ...patch, autoFollow: false };
-    $('auto-follow').checked = false;
-    $('follow-target-warning').hidden = false;
-    showAutomationFeedback('关注匹配字符为空，已关闭基础自动关注。');
-  }
   updateSaveIndicator();
   try {
     await savePatch(patch);
     if (group === 'ai') updateKeyState();
-    if (group === 'automation') {
-      $('follow-target-warning').hidden = !((settings.autoFollow || pageAutomationStatus.autoFollowFull) && !hasFollowTargets(settings.followTarget));
-    }
     saveErrorMessage = '';
   } catch (error) {
     saveErrorMessage = error?.message || '设置同步失败';
@@ -630,20 +611,12 @@ function onSettingChanged(id, group, immediate) {
     pendingClearKey = !$('ai-key').value.trim() && Boolean(settings.aiApiKey);
     updateKeyState();
   }
-  if (id === 'auto-follow' && $('auto-follow').checked && !hasFollowTargets($('follow-target').value)) {
-    $('auto-follow').checked = false;
-    showAutomationFeedback('请先填写至少一个关注匹配字符，再开启自动关注。');
-  }
-  if (id === 'follow-target' || id === 'auto-follow') {
-    $('follow-target-warning').hidden = hasFollowTargets($('follow-target').value)
-      || !($('auto-follow').checked || pageAutomationStatus.autoFollowFull);
-  }
   scheduleAutoSave(group, immediate);
 }
 
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat', 'follow-post-language'],
-  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-target', 'follow-interval'],
+  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-min-ratio', 'follow-interval'],
   display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'badge-style'],
 };
 
@@ -667,15 +640,6 @@ async function togglePageAutomation(feature, button) {
     if (!isXPage(tab) || !tab.id) throw new Error('请先在当前标签页打开 X。');
     await refreshPageAutomationStatus(tab);
     if (!pageAutomationAvailable) throw new Error('当前 X 页面尚未就绪，请刷新页面后重试。');
-    if (feature === 'autoFollowFull' && !pageAutomationStatus.autoFollowFull) {
-      const targetInput = $('follow-target');
-      const targetValue = targetInput ? targetInput.value : settings.followTarget;
-      if (!hasFollowTargets(targetValue)) {
-        $('follow-target-warning').hidden = false;
-        showOverviewFeedback('请先在“自动化”设置中填写至少一个关注匹配字符，再启用全自动关注。', 'error');
-        return;
-      }
-    }
     const response = await chrome.tabs.sendMessage(tab.id, { type: 'XEE_PAGE_AUTOMATION_TOGGLE', feature });
     if (!response?.ok) throw new Error(response?.error || `${label}操作失败。`);
     if (pageAutomationTabId === tab.id) {
@@ -685,8 +649,6 @@ async function togglePageAutomation(feature, button) {
       };
       pageAutomationAvailable = true;
       updatePageAutomationUi();
-      $('follow-target-warning').hidden = hasFollowTargets($('follow-target')?.value || settings.followTarget)
-        || !($('auto-follow')?.checked || pageAutomationStatus.autoFollowFull);
       showOverviewFeedback(`${label}已在当前标签页${pageAutomationStatus[feature] ? '启用' : '停止'}。`, 'success');
     }
   } catch (error) {
