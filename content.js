@@ -5514,33 +5514,71 @@
     return null;
   }
 
+  function relationDelay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
+  }
+
+  // 判断「关系列表主栏」当前是否真的渲染了内容（或页面正在加载列表中）。
+  // 刚整页跳转到 /following 时，较慢的网络下主栏可能暂时是空的，此时不应开始扫描，
+  // 否则会把「尚未加载」误判为「列表已到底、找不到目标」并结束整个操作。
+  function relationListPageReady() {
+    if (relationQueueHasCards()) return true;
+    if (document.querySelector(
+      '[data-testid="primaryColumn"] [role="progressbar"], [data-testid="primaryColumn"] [aria-busy="true"], main [role="progressbar"]',
+    )) return true;
+    const root = primaryColumnRoot();
+    if (root && String(root.textContent || '').trim().length > 0) return true;
+    return false;
+  }
+
   async function clickRelationAction(flow, handle, card, want) {
     // want: 'unfollow'（取关）或 'follow'（回关）。按钮切换为相反状态才算成功。
-    const button = relationCardButton(card, want);
+    let button = relationCardButton(card, want);
     if (!button) return { ok: false, missing: true };
-    try { button.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+    if (!isVisible(button)) {
+      try { button.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+      await relationDelay(300);
+      if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
+      if (!button.isConnected) {
+        card = findUserCardContainerOnPage(handle) || card;
+        button = relationCardButton(card, want);
+        if (!button) return { ok: false, missing: true };
+      }
+    }
     button.click();
     const opposite = want === 'unfollow' ? 'follow' : 'unfollow';
-    const deadline = Date.now() + 1700;
+    // 取关：点击「取消关注」后等待 1–2 秒再点击弹窗里的确认按钮（接近真人节奏）。
+    const confirmDelayMs = want === 'unfollow' ? randomBetween(1000, 2000) : 0;
+    const clickedAt = Date.now();
+    const deadline = clickedAt + (want === 'unfollow' ? confirmDelayMs + 6500 : 2600);
     let confirmClicked = false;
+    if (want === 'unfollow') {
+      setRelationAutomationStatusNotice(`已点击取关，${Math.round(confirmDelayMs / 1000 * 10) / 10} 秒后确认 @${handle}…`, 12000);
+    }
+    const succeeded = () => {
+      if (card.isConnected && relationCardButtonStateAny(card, opposite)) return true;
+      const current = findUserCardContainerOnPage(handle);
+      if (current && relationCardButtonStateAny(current, opposite)) return true;
+      // 点击确认后 X 会把该行从列表移除；回关没有确认弹窗，按钮切换/行移除都算成功。
+      if (!card.isConnected && (confirmClicked || want === 'follow')) return true;
+      if (!current && (confirmClicked || want === 'follow')) return true;
+      return false;
+    };
     while (Date.now() < deadline) {
-      await wait(55);
+      await relationDelay(80);
       if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
-      const confirm = relationSheetConfirmButton();
-      if (confirm && !confirm.disabled && !confirmClicked) {
-        confirmClicked = true;
-        confirm.click();
-        continue;
+      if (want === 'unfollow' && !confirmClicked) {
+        const confirm = relationSheetConfirmButton();
+        if (confirm && !confirm.disabled && confirm.getAttribute('aria-disabled') !== 'true') {
+          if (Date.now() >= clickedAt + confirmDelayMs) {
+            confirmClicked = true;
+            confirm.click();
+            await relationDelay(120);
+            continue;
+          }
+        }
       }
-      // 优先检查当前卡片本身（避免每次都全量扫描页面 DOM），
-      // 点击后该行已从列表移除（例如取关成功后 X 会立即移除该行）也视为成功。
-      if (!card.isConnected) return { ok: true };
-      if (relationCardButtonStateAny(card, opposite)) return { ok: true };
-      if (!relationCardButtonStateAny(card, want)) {
-        const currentCard = findUserCardContainerOnPage(handle);
-        if (!currentCard) return { ok: true };
-        if (currentCard !== card && relationCardButtonStateAny(currentCard, opposite)) return { ok: true };
-      }
+      if (succeeded()) return { ok: true };
       // 只有「回关」受关注冷却限制；取关不等待、不触发关注冷却。
       if (want === 'follow') {
         const message = followRateLimitMessageFromUi();
@@ -5551,6 +5589,7 @@
         }
       }
     }
+    if (succeeded()) return { ok: true };
     return { ok: false, pending: true };
   }
 
@@ -5571,113 +5610,219 @@
       .map((item) => validHandle(item?.handle)).filter(Boolean));
   }
 
+  // 只在主栏（关系列表所在列）中查找队列账号，减少遍历整页与侧栏推荐卡片。
+  function primaryColumnRoot() {
+    if (location.pathname.replace(/\/+$/, '').toLowerCase().split('/').filter(Boolean).length !== 2) return null;
+    const root = document.querySelector('[data-testid="primaryColumn"]')
+      || document.querySelector('main[role="main"]')
+      || document.querySelector('main');
+    return root && !isSidebarCard(root) ? root : null;
+  }
+
+  function relationCardHandle(container) {
+    if (!container?.querySelectorAll) return '';
+    const handles = userHandlesIn(container);
+    if (handles.length === 1) return handles[0];
+    // 宽松兜底：链接 /<handle>、/<handle>/status/...、/<handle>/followers 等都能识别，
+    // 避免因 X 改版（例如 User-Name 区域结构变化、长名称可能不存在）而完全匹配不到卡片。
+    const links = Array.from(container.querySelectorAll('a[href]'))
+      .filter((link) => !link.closest('[data-testid="UserDescription"], .xee-heat-badge, .xee-leaderboard, .xee-ai-panel, .xee-toast, .xee-automation-status'));
+    const found = new Set();
+    for (const link of links) {
+      const href = String(link.getAttribute('href') || '');
+      const match = href.match(/^\/?(?:@)?([A-Za-z0-9_]{1,15})(?:\/(?:status|followers|following|verified_followers|with_replies|likes|lists|media|highlights|photo|header_photo)|\?|$)/)
+        || href.match(/^\/?(?:@)?([A-Za-z0-9_]{1,15})\/?$/);
+      if (!match) continue;
+      const handle = validHandle(match[1]);
+      if (handle && !RESERVED_PROFILE_HANDLES.has(handle)) found.add(handle);
+    }
+    if (found.size === 1) return Array.from(found)[0];
+    return '';
+  }
+
+  // 只在关系列表的主栏区域内查找（排除侧边栏推荐、顶部导航等非列表区域）。
+  function inPrimaryListArea(node) {
+    if (!node?.closest) return false;
+    if (node.closest('aside, nav, [role="complementary"], [data-testid="sidebarColumn"], header, [role="banner"]')) return false;
+    const root = primaryColumnRoot();
+    return root ? root.contains(node) : true;
+  }
+
   // 在当前已渲染的关系列表里查找任意一个属于队列的账号卡片（排除侧边栏）。
-  // 按「当前可见卡片优先」排序，保证点到的都是用户看得到的行。
+  // 优先主栏卡片、当前可见卡片；不要求卡片上有对应按钮（状态稍后判断）。
   function findRelationQueueMatch(flow) {
     const spec = RELATION_SPECS[flow?.feature];
     const wanted = relationQueueHandleSet(flow);
     if (!spec || !wanted.size) return null;
-    const candidates = collectUserSearchCards()
-      .filter((result) => wanted.has(result.handle) && !isSidebarCard(result.container));
-    if (!candidates.length) return null;
-    const score = (item) => {
-      const button = relationCardButton(item.container, spec.want);
-      return (isVisible(item.container) ? 8 : 0)
-        + (isVisible(button) ? 6 : 0)
-        + (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' ? 2 : 0)
-        + ((Number(flow.attempts?.[item.handle]) || 0) ? -4 : 0);
+    const collection = new Map();
+    const consider = (container, handle) => {
+      const normalized = validHandle(handle);
+      if (!normalized || !wanted.has(normalized) || !container || !container.isConnected) return;
+      if (isSidebarCard(container) || !inPrimaryListArea(container)) return;
+      const score = (isVisible(container) ? 8 : 0)
+        + (relationCardButton(container, spec.want) ? 4 : 0)
+        + ((Number(flow.attempts?.[normalized]) || 0) ? -4 : 0)
+        + (container.matches?.('[data-testid="UserCell"]') ? 2 : 0);
+      const existing = collection.get(normalized);
+      if (!existing || score > existing.score) collection.set(normalized, { handle: normalized, container, score });
     };
-    candidates.sort((a, b) => score(b) - score(a));
+    const root = primaryColumnRoot() || document;
+    // 1) 标准 UserCell 卡片（只取主栏里的，避免被侧栏或其它区域的同名账号干扰）。
+    for (const cell of Array.from(document.querySelectorAll('[data-testid="UserCell"]'))) {
+      if (!inPrimaryListArea(cell)) continue;
+      const handle = relationCardHandle(cell);
+      if (handle) consider(cell, handle);
+    }
+    // 2) 主栏中非 UserCell 结构的用户行（li / 含资料链接与关注按钮的条目）。
+    for (const row of root.querySelectorAll('li, [role="listitem"], [data-testid*="cell" i], [data-testid*="user" i]')) {
+      if (row.closest('[data-testid="UserCell"]')) continue;
+      if (isSidebarCard(row) || !inPrimaryListArea(row)) continue;
+      const handle = relationCardHandle(row);
+      if (!handle || !wanted.has(handle)) continue;
+      if (!followButtonForUserCard(row) && !relationCardButtonStateAny(row, 'unfollow') && !relationCardButtonStateAny(row, 'follow')) continue;
+      consider(row, handle);
+    }
+    // 3) 兜底：直接检测每个关注/取关按钮所在的最小单用户容器
+    //    （X 的 xds 版用户行没有稳定的 data-testid 时仍可识别）。
+    const controls = Array.from(root.querySelectorAll('button, [role="button"], a[role="button"]'))
+      .filter((button) => !isSidebarCard(button) && (isFollowControl(button) || relationButtonState(button) !== 'none'));
+    for (const button of controls) {
+      if (button.closest('[data-testid="UserCell"]')) continue;
+      let node = button.parentElement;
+      for (let depth = 0; node && node !== document.body && node !== root && depth < 12; depth += 1, node = node.parentElement) {
+        if (isSidebarCard(node)) break;
+        const handle = relationCardHandle(node);
+        if (!handle) continue;
+        // 容器内所有资料链接必须指向同一个账号，避免把整个列表当成一行。
+        const handles = new Set();
+        for (const link of node.querySelectorAll('a[href]')) {
+          const match = String(link.getAttribute('href') || '').match(/^\/?(?:@)?([A-Za-z0-9_]{1,15})(?:\/|\?|$)/);
+          const h = match && validHandle(match[1]);
+          if (h && !RESERVED_PROFILE_HANDLES.has(h)) handles.add(h);
+        }
+        if (handles.size !== 1 || !handles.has(handle)) break;
+        consider(node, handle);
+        break;
+      }
+    }
+    if (!collection.size) return null;
+    const candidates = Array.from(collection.values()).sort((a, b) => b.score - a.score);
     return { handle: candidates[0].handle, container: candidates[0].container };
   }
 
-  // 在虚拟滚动的列表里扫描：只要任意一个队列账号的卡片出现就直接返回；
-  // 到达底部且 X 不再加载更多账号时，做一次有限回扫确认，再记为 listExhausted，
-  // 之后不再滚动并结束本次操作。
-  async function revealRelationCard(flow, { maxSteps = 28, maxBackSteps = 6 } = {}) {
+  // 在关系列表里扫描：只要任意一个队列账号的卡片出现就直接返回；
+  // X 的列表是分批懒加载的，滚到当前已加载内容的底部时（高度/滚动位置暂时不再变化）
+  // 需要耐心等待 X 追加下一批用户行，确认真正到底（不再增长、也没有加载指示器）
+  // 后才标记 listExhausted 并结束本次操作，避免「到底了但目标其实在更下面」。
+  async function revealRelationCard(flow, { maxSteps = 200, maxMs = 120000, maxBackSteps = 60 } = {}) {
     const spec = RELATION_SPECS[flow?.feature];
     if (!spec) return null;
-    // 已确认到底部且没有更多账号：只在当前已加载的卡片里匹配，不再滚动。
-    if (flow.listExhausted) return findRelationQueueMatch(flow);
-    const stepPx = Math.max(420, Math.round((Number(window.innerHeight) || 800) * 0.85));
+    const initial = findRelationQueueMatch(flow);
+    if (initial) return initial;
+    if (flow.listExhausted) return null;
+
+    const stepPx = Math.max(520, Math.round((Number(window.innerHeight) || 800) * 0.9));
     const readY = () => Number(window.scrollY) || 0;
     const readHeight = () => Number(document.documentElement?.scrollHeight) || 0;
-    const startY = readY();
-    const scrollOnce = async (direction) => {
-      const beforeY = readY();
-      try { window.scrollBy({ top: stepPx * direction, behavior: 'smooth' }); }
-      catch (_) { window.scrollBy(0, stepPx * direction); }
-      // 滚动过程中高频检查：只要任意队列卡片出现就立刻返回，不等待滚动完全停下。
-      const deadline = Date.now() + 520;
-      while (Date.now() < deadline) {
-        await wait(55);
+    const loadingMore = () => Boolean(document.querySelector(
+      '[role="progressbar"], [data-testid="primaryColumn"] [aria-busy="true"], [data-testid="cellInnerDiv"] [role="progressbar"]',
+    ));
+    const pollMatch = async (ms) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        await relationDelay(70);
         if (!relationFeatureActive(flow.feature)) return { cancelled: true };
         const found = findRelationQueueMatch(flow);
         if (found) return found;
-        const y = readY();
-        if (Math.abs(y - beforeY) >= stepPx * 0.8) break;
       }
-      const moved = Math.abs(readY() - beforeY);
-      return { moved };
+      return null;
     };
-    for (let step = 0; step < maxSteps; step += 1) {
-      if (!relationFeatureActive(flow.feature)) return null;
+    const scrollStep = async (direction) => {
       const beforeY = readY();
-      const beforeHeight = readHeight();
-      const result = await scrollOnce(1);
-      if (result?.cancelled) return null;
-      if (result?.handle) return result;
-      if (!relationFeatureActive(flow.feature)) return null;
-      const afterY = readY();
-      const afterHeight = readHeight();
-      const moved = result?.moved || Math.abs(afterY - beforeY);
-      const atBottom = afterY + (Number(window.innerHeight) || 0) >= afterHeight - 24;
-      if (atBottom || moved < 4) {
-        // 已到底部（或暂时滚不动）：给 X 的懒加载一次机会加载更多账号。
-        const loading = Boolean(document.querySelector('[role="progressbar"]'));
-        await wait(loading ? 950 : 560);
-        if (!relationFeatureActive(flow.feature)) return null;
-        const again = findRelationQueueMatch(flow);
-        if (again) return again;
-        const grown = readHeight() > Math.max(afterHeight, beforeHeight) + 4;
-        if (grown && readY() > afterY + 4) {
-          flow.bottomStuck = 0;
+      try { window.scrollBy({ top: stepPx * direction, behavior: 'smooth' }); }
+      catch (_) { window.scrollBy(0, stepPx * direction); }
+      const found = await pollMatch(520);
+      if (found?.cancelled) return found;
+      if (found) return found;
+      return { moved: Math.abs(readY() - beforeY) };
+    };
+
+    const startY = readY();
+    const deadline = Date.now() + maxMs;
+    let confirmedBottom = false;
+
+    // 向下扫描：每次滚动一步；遇到当前底部时等待 X 懒加载更多用户行再继续。
+    const scanDown = async (startCount = 5) => {
+      let bottomChecks = 0;
+      for (let step = 0; step < maxSteps && Date.now() < deadline; step += 1) {
+        if (!relationFeatureActive(flow.feature)) return { cancelled: true };
+        const beforeHeight = readHeight();
+        const result = await scrollStep(1);
+        if (result?.cancelled) return result;
+        if (result?.handle) return result;
+        if (!relationFeatureActive(flow.feature)) return { cancelled: true };
+        if ((Number(result?.moved) || 0) >= 6) {
+          bottomChecks = 0;
           continue;
         }
-        flow.bottomStuck = (Number(flow.bottomStuck) || 0) + 1;
-        if (flow.bottomStuck >= 2) break;
-      } else {
-        flow.bottomStuck = 0;
+        // 滚不动（当前已加载列表的底部）：等待 X 追加下一批用户行。
+        const found = await pollMatch(loadingMore() ? 1500 : 1000);
+        if (found?.cancelled) return found;
+        if (found) return found;
+        if (readHeight() > Math.max(beforeHeight, readHeight()) + 4) {
+          bottomChecks = 0;
+          continue;
+        }
+        bottomChecks += 1;
+        if (bottomChecks >= startCount) {
+          confirmedBottom = true;
+          return null;
+        }
       }
-    }
-    // 向下没找到时，再从当前底部向上回扫到本次扫描的起点（不会越过起点继续冲顶，
-    // 也不会在已扫过的区域反复来回滚动），同时受步数与总时长限制。
-    const sweepDeadline = Date.now() + Math.max(maxBackSteps, 12) * 800;
-    const allowSweep = (flow.queue?.length || 0) > 0 && Number(flow.upwardPasses || 0) < 2;
-    for (let step = 0; allowSweep && step < Math.max(maxBackSteps, 120); step += 1) {
+      return null;
+    };
+
+    const downResult = await scanDown(5);
+    if (downResult?.cancelled) return null;
+    if (downResult?.handle) return downResult;
+
+    // 向下没找到：从当前底部向上回扫到本次扫描起点，确认「已加载的列表」里确实没有目标。
+    let sweepY = readY();
+    const sweepDeadline = Date.now() + maxMs;
+    for (let step = 0; step < maxBackSteps * 2 && Date.now() < sweepDeadline; step += 1) {
       if (!relationFeatureActive(flow.feature)) return null;
-      if (Date.now() > sweepDeadline) break;
-      const result = await scrollOnce(-1);
+      const result = await scrollStep(-1);
       if (result?.cancelled) return null;
-      if (result?.handle) {
-        flow.listExhausted = false;
-        flow.bottomStuck = 0;
-        flow.upwardPasses = Number(flow.upwardPasses || 0) + 1;
-        saveRelationFlow(flow);
-        return result;
-      }
+      if (result?.handle) return result;
       const y = readY();
-      if (y <= 2 || y <= startY + 2) break;
+      if (y <= 2 || y >= sweepY - 1) break;
+      sweepY = y;
+      if (y <= startY + 2) break;
     }
-    if (allowSweep) flow.upwardPasses = Number(flow.upwardPasses || 0) + 1;
-    const found = findRelationQueueMatch(flow);
-    // 确认已到列表底部（含向上回扫）且没有剩余队列账号：停止滚动并记录状态。
-    const atBottomNow = readY() + (Number(window.innerHeight) || 0) >= readHeight() - 24;
-    if (!found && (atBottomNow || Number(flow.bottomStuck) >= 2 || readY() <= 2)) {
+    const afterSweep = findRelationQueueMatch(flow);
+    if (afterSweep) return afterSweep;
+
+    // 回扫期间 X 可能又加载了更多用户行，或回扫一路到了顶部：再向下确认一轮。
+    const reachedTop = readY() <= 2;
+    if (confirmedBottom || reachedTop) {
+      const heightBeforeRetry = readHeight();
+      if (confirmedBottom) await pollMatch(900);
+      const keepGoing = reachedTop || loadingMore() || readHeight() > heightBeforeRetry + 4;
+      if (keepGoing) {
+        confirmedBottom = false;
+        const retry = await scanDown(6);
+        if (retry?.cancelled) return null;
+        if (retry?.handle) return retry;
+      }
+    }
+
+    // 已经完整向下扫描到 X 不再加载更多、再向上回扫一遍仍未找到：整份列表里确实没有目标。
+    if (confirmedBottom && !loadingMore() && !findRelationQueueMatch(flow)) {
       flow.listExhausted = true;
+      flow.bottomStuck = 0;
       saveRelationFlow(flow);
     }
-    return found;
+    return null;
   }
 
   async function processRelationTarget(flow, item, presetCard = null) {
@@ -5711,6 +5856,8 @@
     setRelationAutomationStatusNotice(`正在定位 @${handle}…`, 12000);
     let card = presetCard?.isConnected ? presetCard : findUserCardContainerOnPage(handle);
     if (!card) {
+      // 列表是懒加载的：这里会耐心扫描并等待 X 追加更多用户行，
+      // 确认到底后仍未找到才判定 not-in-list。
       const found = await revealRelationCard(flow);
       if (found?.container && found.handle === handle) card = found.container;
     }
@@ -5739,9 +5886,9 @@
     }
     if (!wantButtonAny) return { ok: false, skipped: true, reason: 'button-missing' };
 
-    // 用紫色边框选中目标并滚动到页面中间，短暂显示后再点击（整个取关/回关过程可见）。
+    // 用紫色边框选中目标并滚动到页面中间，等待 0.3 秒后再点击（整个取关/回关过程可见）。
     highlightRelationCard(handle, { container: card });
-    await wait(140);
+    await relationDelay(300);
     if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
     card = findUserCardContainerOnPage(handle) || card;
     const targetButton = relationCardButton(card, spec.want);
@@ -5852,6 +5999,11 @@
   }
 
   function relationQueueHasCards() {
+    const root = primaryColumnRoot();
+    if (root) {
+      if (root.querySelector('[data-testid="UserCell"]')) return true;
+      if (Array.from(root.querySelectorAll('a[href], button')).some((node) => isFollowControl(node) || relationButtonState(node) !== 'none')) return true;
+    }
     return collectUserSearchCards().some((result) => !isSidebarCard(result.container));
   }
 
@@ -5938,16 +6090,23 @@
 
       const listReadyAt = Number(flow.listEnteredAt || 0);
       if (!listReadyAt) {
-        // 等待列表页实际渲染出用户卡片后再开始点击，避免整页导航尚未完成就计时。
-        const hasCards = relationQueueHasCards();
+        // 等待列表页实际渲染出用户行后再开始计时，避免整页导航尚未完成就开始扫描。
+        const hasCards = relationListPageReady();
         if (!hasCards && Date.now() - Number(flow.createdAt || 0) < 800) return;
         flow.listEnteredAt = Date.now();
         saveRelationFlow(flow);
         if (!hasCards) return;
       }
       if (Date.now() - Number(flow.listEnteredAt || 0) < 300) return;
-      // 列表页还没渲染出用户卡片时稍等，避免刚到页面就把队列项误判为找不到卡片。
-      if (!relationQueueHasCards() && Date.now() - Number(flow.listEnteredAt || 0) < 4000) return;
+      // 列表页还没渲染出用户行（或仍在加载）时继续等待，最多等 20 秒，
+      // 避免刚到页面（网络较慢）就把队列项误判为「列表中不存在」。
+      if (!flow.listExhausted && !relationListPageReady()) {
+        if (Date.now() - Number(flow.listEnteredAt || 0) < 20000) {
+          flow.nextAllowedAt = Date.now() + 350;
+          saveRelationFlow(flow);
+          return;
+        }
+      }
 
       const spec = RELATION_SPECS[flow.feature];
       // 优先处理当前已渲染的队列账号；否则扫描列表（滚到底部仍未加载更多时
@@ -5973,9 +6132,6 @@
       }
 
       const outcome = await processRelationTarget(flow, item, match.container);
-      // 若仍未确认成功（例如点击后 X 延迟移除该行），在后续扫描中再尝试。
-      if (!outcome.ok && !outcome.skipped && !outcome.cancelled && !outcome.rateLimited
-        && (flow.queue?.length || 0) > 0 && flow.upwardPasses) flow.upwardPasses = 0;
       if (relationFlow !== flow) return;
       if (outcome.cancelled) return;
       if (outcome.rateLimited) return;
