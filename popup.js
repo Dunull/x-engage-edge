@@ -41,6 +41,7 @@ const DEFAULTS = {
   followIntervalMs: 250,
   followMaxFollowers: 5000,
   followMinRatioPercent: 80,
+  unfollowMaxPerRun: 50,
   ownHandles: '',
   blockedUserIds: '',
   autoFollow: false,
@@ -113,7 +114,7 @@ function renderFollowCooldown() {
   const panel = $('follow-cooldown');
   if (panel) {
     panel.hidden = !remainingMs;
-    panel.textContent = remainingMs ? `检测到关注限流，自动关注暂停：${formatted}` : '未触发关注冷却。';
+    panel.textContent = remainingMs ? `检测到关注限流，自动关注暂停：${formatted}` : '未触发关注冷却';
   }
 }
 
@@ -297,6 +298,7 @@ function fillForm() {
   setValue('auto-follow', settings.autoFollow);
   setValue('follow-max-followers', settings.followMaxFollowers);
   setValue('follow-min-ratio', settings.followMinRatioPercent);
+  setValue('unfollow-max-per-run', settings.unfollowMaxPerRun);
   setDurationValue('follow-interval', settings.followIntervalMs, 1000);
   setValue('leaderboard-enabled', settings.leaderboardEnabled);
   setValue('leaderboard-count', settings.leaderboardCount);
@@ -371,7 +373,7 @@ function updateProviderFields() {
 $('clear-key').addEventListener('click', () => {
   pendingClearKey = true;
   $('ai-key').value = '';
-  $('key-state').textContent = 'API Key 将自动清除。';
+  $('key-state').textContent = 'API Key 将自动清除';
   scheduleAutoSave('ai', true);
 });
 $('ai-key').addEventListener('focus', () => {
@@ -390,8 +392,8 @@ async function ensureOptionalHostPermission(provider, baseUrl, ollamaUrl) {
   const origins = [];
   for (const value of urls) {
     let url;
-    try { url = new URL(value); } catch { throw new Error('AI 服务网址不是有效的网址。'); }
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('AI 服务网址必须使用 HTTP 或 HTTPS。');
+    try { url = new URL(value); } catch { throw new Error('AI 服务网址不是有效的网址'); }
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('AI 服务网址必须使用 HTTP 或 HTTPS');
     const pattern = `${url.protocol}//${url.host}/*`;
     if (!origins.includes(pattern)) origins.push(pattern);
   }
@@ -453,9 +455,9 @@ function savePatch(patch, { requestPermissions = false } = {}) {
   updateSaveIndicator();
   const previousSave = saveQueue;
   const operation = Promise.all([previousSave, permissionPromise]).then(async ([, permitted]) => {
-    if (!permitted) throw new Error('未授权 AI API 主机访问权限，设置未保存。');
+    if (!permitted) throw new Error('未授权 AI API 主机访问权限，设置未保存');
     const response = await sendMessage({ type: 'XEE_SAVE_SETTINGS', patch });
-    if (!response?.ok) throw new Error(response?.error || '保存失败。');
+    if (!response?.ok) throw new Error(response?.error || '保存失败');
     settings = { ...settings, ...(response.settings || {}), ...patch };
     if (Object.prototype.hasOwnProperty.call(patch, 'aiApiKey')) pendingClearKey = false;
     updateOverviewStatus();
@@ -495,14 +497,14 @@ $('test-ai').addEventListener('click', async () => {
     if (provider === 'x-grok') {
       const tab = await activeTab();
       if (!tab?.id || !/^https:\/\/(?:www\.)?(?:x\.com|pro\.x\.com)\//i.test(tab.url || '')) {
-        throw new Error('请先在当前标签页打开 X，再测试内置 Grok。');
+        throw new Error('请先在当前标签页打开 X，再测试内置 Grok');
       }
       result = await ext.tabs.sendMessage(tab.id, { type: 'XEE_POPUP_TEST_GROK', requestId: `popup-${Date.now()}` });
     } else {
       result = await sendMessage({ type: 'XEE_TEST_AI' });
     }
-    if (!result?.ok) throw new Error(result?.error || result?.result?.error || '连接测试失败。');
-    showResult(provider === 'x-grok' ? (result.message || 'Grok 登录态与签名检查通过。') : `连接成功：${String(result.text || '').slice(0, 180)}`, 'success');
+    if (!result?.ok) throw new Error(result?.error || result?.result?.error || '连接测试失败');
+    showResult(provider === 'x-grok' ? (result.message || 'Grok 登录态与签名检查通过') : `连接成功：${String(result.text || '').slice(0, 180)}`, 'success');
     await refreshStatus();
   } catch (e) { showResult(e.message || '测试失败', 'error'); }
   finally { button.disabled = false; }
@@ -541,6 +543,7 @@ function buildAutomationPatch() {
     autoFollow: $('auto-follow').checked,
     followMaxFollowers: Math.max(1, Math.min(1000000, Math.round(number('follow-max-followers', 5000)))),
     followMinRatioPercent: Math.max(0, Math.min(1000, Math.round(number('follow-min-ratio', 80)))),
+    unfollowMaxPerRun: Math.max(1, Math.min(5000, Math.round(number('unfollow-max-per-run', 50)))),
     followIntervalMs: Math.max(10, Math.min(3600000, seconds('follow-interval', 250))),
   };
 }
@@ -581,9 +584,9 @@ function showOverviewFeedback(message, kind = 'error') {
 function updateKeyState() {
   const node = $('key-state');
   if (!node) return;
-  if (pendingClearKey) node.textContent = 'API Key 将自动清除。';
-  else if (settings.aiApiKey || $('ai-key')?.value.trim()) node.textContent = '已配置 Key；输入新值可替换或清空删除，自动保存。';
-  else node.textContent = '未配置。Grok、Ollama 和 Pollinations 不需要此 Key。';
+  if (pendingClearKey) node.textContent = 'API Key 将自动清除';
+  else if (settings.aiApiKey || $('ai-key')?.value.trim()) node.textContent = '已配置 Key；输入新值可替换或清空删除，自动保存';
+  else node.textContent = '未配置，Grok、Ollama 和 Pollinations 不需要此 Key';
 }
 
 function buildAutoSavePatch(group) {
@@ -659,7 +662,7 @@ function onSettingChanged(id, group, immediate) {
 
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat', 'follow-post-language'],
-  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'daily-reply-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-min-ratio', 'follow-interval'],
+  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'daily-reply-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-min-ratio', 'follow-interval', 'unfollow-max-per-run'],
   display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'badge-style'],
 };
 
@@ -682,11 +685,11 @@ async function togglePageAutomation(feature, button) {
   updatePageAutomationUi();
   try {
     const tab = await activeTab();
-    if (!isXPage(tab) || !tab.id) throw new Error('请先在当前标签页打开 X。');
+    if (!isXPage(tab) || !tab.id) throw new Error('请先在当前标签页打开 X');
     await refreshPageAutomationStatus(tab);
-    if (!pageAutomationAvailable) throw new Error('当前 X 页面尚未就绪，请刷新页面后重试。');
+    if (!pageAutomationAvailable) throw new Error('当前 X 页面尚未就绪，请刷新页面后重试');
     const response = await ext.tabs.sendMessage(tab.id, { type: 'XEE_PAGE_AUTOMATION_TOGGLE', feature });
-    if (!response?.ok) throw new Error(response?.error || `${label}操作失败。`);
+    if (!response?.ok) throw new Error(response?.error || `${label}操作失败`);
     if (pageAutomationTabId === tab.id) {
       pageAutomationStatus = {
         autoReplyFull: response.status?.autoReplyFull === true,
@@ -700,10 +703,10 @@ async function togglePageAutomation(feature, button) {
       const hint = pageAutomationStatus[feature] && PAGE_AUTOMATION_LIST_FEATURES.has(feature)
         ? '，请保持 X 页面打开'
         : '';
-      showOverviewFeedback(`${label}已在当前标签页${action}${hint}。`, 'success');
+      showOverviewFeedback(`${label}已在当前标签页${action}${hint}`, 'success');
     }
   } catch (error) {
-    showOverviewFeedback(error?.message || `${label}操作失败。`, 'error');
+    showOverviewFeedback(error?.message || `${label}操作失败`, 'error');
   } finally {
     delete button.dataset.busy;
     updatePageAutomationUi();
@@ -761,24 +764,37 @@ $('run-current').addEventListener('click', async () => {
   try {
     const tab = await activeTab();
     if (!tab?.id || !/^https:\/\/(?:www\.)?(?:x\.com|pro\.x\.com)\//i.test(tab.url || '')) {
-      showOverviewFeedback('请先打开 X 时间线，再处理当前帖子。', 'error');
+      showOverviewFeedback('请先打开 X 时间线，再处理当前帖子', 'error');
       return;
     }
     await ext.tabs.sendMessage(tab.id, { type: 'XEE_COMMAND', command: 'run-active-post' });
-    showOverviewFeedback('已发送处理指令；回复内容只会写入草稿。', 'success');
+    showOverviewFeedback('已发送处理指令；回复内容只会写入草稿', 'success');
   } catch (e) { showOverviewFeedback(e.message || '无法连接 X 页面', 'error'); }
 });
 
 $('view-logs').addEventListener('click', async () => {
   const panel = $('logs-panel');
   panel.hidden = !panel.hidden;
+  $('view-logs').setAttribute('aria-expanded', String(!panel.hidden));
   if (panel.hidden) return;
   try {
     const { logs = [] } = await ext.storage.local.get(['logs']);
     $('logs-content').textContent = logs.length ? logs.join('\n') : '暂无日志';
   } catch (_) { $('logs-content').textContent = '读取日志失败'; }
 });
-$('close-logs').addEventListener('click', () => { $('logs-panel').hidden = true; });
+$('close-logs').addEventListener('click', () => {
+  $('logs-panel').hidden = true;
+  $('view-logs').setAttribute('aria-expanded', 'false');
+});
+$('view-diagnostics').addEventListener('click', () => {
+  const panel = $('diagnostics-panel');
+  panel.hidden = !panel.hidden;
+  $('view-diagnostics').setAttribute('aria-expanded', String(!panel.hidden));
+});
+$('close-diagnostics').addEventListener('click', () => {
+  $('diagnostics-panel').hidden = true;
+  $('view-diagnostics').setAttribute('aria-expanded', 'false');
+});
 
 (async () => {
   try {

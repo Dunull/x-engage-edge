@@ -47,6 +47,7 @@
     followIntervalMs: 250,
     followMaxFollowers: 5000,
     followMinRatioPercent: 80,
+    unfollowMaxPerRun: 50,
     ownHandles: '',
     blockedUserIds: '',
     autoFollow: false,
@@ -161,7 +162,7 @@
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         pendingRequests.delete(requestId);
-        resolve({ ok: false, error: '等待扩展响应超时，请重试。' });
+        resolve({ ok: false, error: '等待扩展响应超时，请重试' });
       }, timeoutMs);
       pendingRequests.set(requestId, (result) => {
         clearTimeout(timer);
@@ -266,7 +267,7 @@
     followCooldownUntil = Math.max(followCooldownUntil, Date.now() + 120000);
     dailyStatus.followCooldownUntil = followCooldownUntil;
     bridgeSend('XEE_FOLLOW_RATE_LIMIT', { reason: String(reason || '').slice(0, 120) });
-    showToast('检测到关注限流，自动关注暂停 2 分钟。', 'error');
+    showToast('检测到关注限流，自动关注暂停 2 分钟', 'error');
     return followCooldownUntil;
   }
 
@@ -954,7 +955,7 @@
       delete badge.dataset.prefix;
       delete badge.dataset.velocity;
       badge.textContent = '热度待获取';
-      badge.title = 'X 尚未在此页面提供浏览量，获取到浏览量后会显示每小时浏览速度。';
+      badge.title = 'X 尚未在此页面提供浏览量，获取到浏览量后会显示每小时浏览速度';
     } else {
       const tier = tierFor(heat.velocity);
       const color = tier.tier === 'viral' ? 'red' : tier.tier === 'trending' ? 'orange' : tier.tier === 'wilted' ? 'wilted' : 'green';
@@ -1786,8 +1787,8 @@
     if (!entries.length) {
       empty.hidden = false;
       empty.textContent = articleCount
-        ? 'X 暂未提供这些帖子的浏览量，获得数据后会自动排名。'
-        : '滚动时间线加载帖子，热榜会自动更新。';
+        ? 'X 暂未提供这些帖子的浏览量，获得数据后会自动排名'
+        : '滚动时间线加载帖子，热榜会自动更新';
       return;
     }
     empty.hidden = true;
@@ -1852,7 +1853,7 @@
       ? entry.article
       : articlesByTweetId.get(String(entry.id))?.values().next().value;
     if (!article?.isConnected) {
-      showToast('无法定位该帖子；X 可能已从当前页面回收它。', 'info');
+      showToast('无法定位该帖子；X 可能已从当前页面回收它', 'info');
       return;
     }
     if (leaderboardPreviousScrollY === null) leaderboardPreviousScrollY = window.scrollY;
@@ -2125,13 +2126,13 @@
   }
 
   async function generateCandidates(article, template, requestedCount = settings.aiReplyCount, { postTextOverride = '' } = {}) {
-    if (isOwnPost(article)) throw new Error('已跳过自己的帖子，不生成回复。');
+    if (isOwnPost(article)) throw new Error('已跳过自己的帖子，不生成回复');
     const postText = String(postTextOverride || getPostText(article)).trim();
-    if (!postText) throw new Error('没有读取到帖子正文。');
+    if (!postText) throw new Error('没有读取到帖子正文');
     const count = Math.max(1, Math.min(10, Number(requestedCount) || 5));
     const language = settings.aiFollowPostLanguage ? detectPostLanguage(article) : null;
     if (settings.aiProvider === 'x-grok') {
-      if (!window.__xeeGrok?.generate) throw new Error('Grok 模块未加载，请刷新 X 页面后重试。');
+      if (!window.__xeeGrok?.generate) throw new Error('Grok 模块未加载，请刷新 X 页面后重试');
       const templatePrompt = getTemplateText(template || selectedTemplate(), count);
       const grokPrompt = `${getAiSystemPrompt(language)}\n\n${templatePrompt}`;
       const grokCandidates = await window.__xeeGrok.generate({
@@ -2148,9 +2149,9 @@
     const response = await requestBridge('XEE_AI_GENERATE', {
       payload: { sys: systemPrompt, usr: userPrompt },
     }, 60000);
-    if (!response?.ok) throw new Error(response?.error || 'AI 生成失败。');
+    if (!response?.ok) throw new Error(response?.error || 'AI 生成失败');
     const candidates = parseCandidates(response.text).slice(0, count);
-    if (!candidates.length) throw new Error('AI 返回内容中没有解析到候选回复。');
+    if (!candidates.length) throw new Error('AI 返回内容中没有解析到候选回复');
     return candidates;
   }
 
@@ -2232,40 +2233,40 @@
       return followAutomationStatusNotice;
     }
     const cooldown = followCooldownRemainingMs();
-    if (cooldown > 0) return `平台冷却中，约 ${Math.ceil(cooldown / 1000)} 秒后继续。`;
+    if (cooldown > 0) return `平台冷却中，约 ${Math.ceil(cooldown / 1000)} 秒后继续`;
     const flow = readFollowFlow();
     if (pageAutomation.autoFollowFull) {
       const seed = seedFollowersPageHandle() || profilePageHandle();
       const followedCount = Array.isArray(flow?.followed) ? flow.followed.length : 0;
       if (seed && flow?.phase === 'seed-page') {
-        return `正在裂变查看 @${seed} 的关注者（${followFilterSummary()}）· 已关注 ${followedCount}。`;
+        return `正在裂变查看 @${seed} 的关注者（${followFilterSummary()}）· 已关注 ${followedCount}`;
       }
       const waitMs = Math.max(0, Number(flow?.nextAllowedAt || 0) - Date.now());
-      if (waitMs > 0) return `等待约 ${Math.ceil(waitMs / 1000)} 秒后继续裂变随机蓝 V 账号。`;
-      return `正在随机裂变蓝 V 账号（${followFilterSummary()}）· 已关注 ${followedCount}。`;
+      if (waitMs > 0) return `等待约 ${Math.ceil(waitMs / 1000)} 秒后继续裂变随机蓝 V 账号`;
+      return `正在随机裂变蓝 V 账号（${followFilterSummary()}）· 已关注 ${followedCount}`;
     }
     const waitMs = Math.max(0, nextVisibleFollowAt - Date.now());
-    if (waitMs > 0) return `关注间隔中，约 ${Math.ceil(waitMs / 1000)} 秒后继续。`;
-    return `正在扫描当前用户列表；仅关注${followFilterSummary()}的账号。`;
+    if (waitMs > 0) return `关注间隔中，约 ${Math.ceil(waitMs / 1000)} 秒后继续`;
+    return `正在扫描当前用户列表；仅关注${followFilterSummary()}的账号`;
   }
 
   function fullReplyAutomationStatus(flow) {
     const phase = String(flow?.phase || '');
     const tweetId = flow?.tweetId ? `（帖子 ${flow.tweetId}）` : '';
     const phaseText = {
-      opening: `正在打开待处理帖子${tweetId}。`,
-      collecting: `正在读取帖子和评论${tweetId}。`,
-      'preparing-reply': `正在生成 AI 回复${tweetId}。`,
-      drafting: `正在填入回复框${tweetId}。`,
-      drafted: `正在校验回复并准备发送${tweetId}。`,
-      submitting: `正在发送回复${tweetId}。`,
-      returning: '回复流程已结束，正在返回时间线。',
-      'manual-review': `已暂停，需要手动检查：${String(flow?.lastError || '请检查当前帖子和回复框。')}`,
+      opening: `正在打开待处理帖子${tweetId}`,
+      collecting: `正在读取帖子和评论${tweetId}`,
+      'preparing-reply': `正在生成 AI 回复${tweetId}`,
+      drafting: `正在填入回复框${tweetId}`,
+      drafted: `正在校验回复并准备发送${tweetId}`,
+      submitting: `正在发送回复${tweetId}`,
+      returning: '回复流程已结束，正在返回时间线',
+      'manual-review': `已暂停，需要手动检查：${String(flow?.lastError || '请检查当前帖子和回复框')}`,
     };
     if (phaseText[phase]) return phaseText[phase];
     return isHomeTimelineRoute()
-      ? '正在扫描时间线，寻找符合条件的帖子。'
-      : '等待返回时间线或恢复当前回复流程。';
+      ? '正在扫描时间线，寻找符合条件的帖子'
+      : '等待返回时间线或恢复当前回复流程';
   }
 
   function updateAutomationStatus() {
@@ -2319,7 +2320,7 @@
     const key = `${reason}\u001f${handle}`;
     if (followSkipLogged.has(key)) return;
     followSkipLogged.add(key);
-    bridgeSend('XEE_LOG', { line: `自动关注跳过 @${handle}：${reason}。` });
+    bridgeSend('XEE_LOG', { line: `自动关注跳过 @${handle}：${reason}` });
   }
 
   function jitterDelay(ms) {
@@ -2549,22 +2550,22 @@
     if (!editor) {
       const existing = findOpenReplyComposer();
       if (existing && existing.tweetId !== String(targetId)) {
-        throw new Error('检测到其他帖子已打开回复框。为避免回复错帖，请先关闭该回复框再填入。');
+        throw new Error('检测到其他帖子已打开回复框，为避免回复错帖，请先关闭该回复框再填入');
       }
       if (existing) {
         editor = existing.editor;
       } else {
         const replyButton = replyAction(article);
-        if (!replyButton || !isVisible(replyButton)) throw new Error('未找到可见的该帖回复按钮。');
+        if (!replyButton || !isVisible(replyButton)) throw new Error('未找到可见的该帖回复按钮');
         replyButton.click();
         editor = await waitForReplyComposer(article, 10000);
       }
     }
-    if (!editor) throw new Error('X 回复框打开超时。');
+    if (!editor) throw new Error('X 回复框打开超时');
     const cleaned = stripWrappingQuotes(text);
     const insertedEditor = await insertReplyTextReliably(article, cleaned, editor);
     if (!insertedEditor || !replyEditorMatches(insertedEditor, cleaned)) {
-      throw new Error('X 回复框未接收候选内容，请手动粘贴后发送。');
+      throw new Error('X 回复框未接收候选内容，请手动粘贴后发送');
     }
     insertedEditor.focus();
     return insertedEditor;
@@ -2578,12 +2579,12 @@
     try {
       const candidates = await generateCandidates(article, selectedTemplate(), 1);
       const candidate = String(candidates?.[0] || '').trim();
-      if (!candidate) throw new Error('没有生成可用的候选回复。');
+      if (!candidate) throw new Error('没有生成可用的候选回复');
       const editor = button.__xeeEditor?.isConnected ? button.__xeeEditor : null;
       await fillReply(article, candidate, editor);
-      showToast('已生成并填入 AI 回复，请检查后发送。', 'success');
+      showToast('已生成并填入 AI 回复，请检查后发送', 'success');
     } catch (error) {
-      showToast(error?.message || '生成失败，请检查 AI 设置或登录状态。', 'error');
+      showToast(error?.message || '生成失败，请检查 AI 设置或登录状态', 'error');
     } finally {
       if (button?.isConnected) setComposerAiButtonLoading(button, false);
     }
@@ -2608,7 +2609,7 @@
         insert.disabled = true;
         try {
           await fillReply(article, candidate, preferredEditor);
-          showToast(`候选 ${index + 1} 已填入回复框，请检查后发送。`, 'success');
+          showToast(`候选 ${index + 1} 已填入回复框，请检查后发送`, 'success');
           closeAiPanel();
         } catch (e) {
           showToast(e.message || '填入失败', 'error');
@@ -2622,8 +2623,8 @@
       copy.addEventListener('click', async () => {
         try {
           await navigator.clipboard.writeText(candidate);
-          showToast('已复制到剪贴板。', 'success');
-        } catch (_) { showToast('复制失败，请手动选择文本。', 'error'); }
+          showToast('已复制到剪贴板', 'success');
+        } catch (_) { showToast('复制失败，请手动选择文本', 'error'); }
       });
       actions.append(insert, copy);
       item.append(text, actions);
@@ -2646,7 +2647,7 @@
       <div class="xee-ai-panel-tools"><label class="xee-prompt-label">提示模板<select class="xee-prompt-select"></select></label><button type="button" class="xee-button xee-button-primary xee-regenerate">生成</button></div>
       <div class="xee-ai-status" aria-live="polite">正在准备…</div>
       <div class="xee-ai-results"></div>
-      <footer class="xee-ai-panel-footer">AI 输出可能不准确。请检查内容后再发布。</footer>
+      <footer class="xee-ai-panel-footer">AI 输出可能不准确，请检查内容后再发布</footer>
     `;
     document.body.appendChild(panel);
     panel.__xeeAnchor = anchor;
@@ -2691,14 +2692,14 @@
     try {
       const candidates = await generateCandidates(article, template);
       if (!panel.isConnected) return;
-      if (!candidates?.length) throw new Error('没有生成可用的候选回复。');
+      if (!candidates?.length) throw new Error('没有生成可用的候选回复');
       renderCandidates(panel, article, candidates, anchor.__xeeEditor || null);
       const detected = settings.aiFollowPostLanguage ? detectPostLanguage(article) : null;
-      status.textContent = `已生成 ${candidates.length} 条${detected?.name ? `（${detected.name}）` : ''}。`;
+      status.textContent = `已生成 ${candidates.length} 条${detected?.name ? `（${detected.name}）` : ''}`;
       status.dataset.kind = 'success';
     } catch (e) {
       if (!panel.isConnected) return;
-      status.textContent = e?.message || '生成失败，请检查 AI 设置或登录状态。';
+      status.textContent = e?.message || '生成失败，请检查 AI 设置或登录状态';
       status.dataset.kind = 'error';
     } finally {
       if (composerButton?.isConnected) setComposerAiButtonLoading(composerButton, false);
@@ -2896,7 +2897,7 @@
       const context = fullReplyPromptContext(article, comments, { requireComments: false });
       const candidates = await generateCandidates(article, selectedTemplate(), 1, { postTextOverride: context });
       const candidate = String(candidates?.[0] || '').trim();
-      if (!candidate) throw new Error('AI 没有返回可用的回复草稿。');
+      if (!candidate) throw new Error('AI 没有返回可用的回复草稿');
       if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) {
         state.status = 'interrupted';
         return false;
@@ -2926,7 +2927,7 @@
       }
       const insertedEditor = await insertReplyTextReliably(article, candidate, liveEditor, { preserveNonEmpty: true });
       if (!insertedEditor || !replyEditorMatches(insertedEditor, candidate)) {
-        throw new Error('回复框没有接收 AI 草稿，请手动使用 AI 按钮重试。');
+        throw new Error('回复框没有接收 AI 草稿，请手动使用 AI 按钮重试');
       }
       if (automatic && !automaticReplyDraftEnabled()) {
         if (replyEditorMatches(insertedEditor, candidate)) clearReplyEditor(insertedEditor);
@@ -2960,7 +2961,7 @@
         });
       }
       if (countForAutomation) await recordAutomatedAction();
-      bridgeSend('XEE_LOG', { line: `已为帖子 ${tweetId} 写入一条 AI 回复草稿（未自动发送）。` });
+      bridgeSend('XEE_LOG', { line: `已为帖子 ${tweetId} 写入一条 AI 回复草稿（未自动发送）` });
       return true;
     } catch (error) {
       if (automatic && (activeDraftGenerations.get(tweetId) !== state || !automaticReplyDraftEnabled())) {
@@ -2980,11 +2981,11 @@
           if (retryState?.status === 'generating' || retryState?.status === 'done') return;
           composerDraftStates.set(retryTarget, state);
           generateComposerDraft(article, retryTarget, { automatic, countForAutomation, retryAttempt: state.attempt })
-            .catch((retryError) => bridgeSend('XEE_LOG', { line: retryError.message || '自动重试 AI 回复草稿失败。' }));
+            .catch((retryError) => bridgeSend('XEE_LOG', { line: retryError.message || '自动重试 AI 回复草稿失败' }));
         }, retryDelay);
       }
       if (automatic) {
-        const suffix = state.attempt < MAX_AUTOMATIC_DRAFT_ATTEMPTS ? '，正在重试。' : '，请重新打开回复框后重试。';
+        const suffix = state.attempt < MAX_AUTOMATIC_DRAFT_ATTEMPTS ? '，正在重试' : '，请重新打开回复框后重试';
         showToast(`${error.message || 'AI 回复草稿生成失败'}${suffix}`, 'error');
       }
       throw error;
@@ -3071,10 +3072,10 @@
         return;
       }
       const result = await bumpDaily('reply', tweetId);
-      if (!result?.ok) throw new Error(result?.error || '每日回复统计更新失败。');
+      if (!result?.ok) throw new Error(result?.error || '每日回复统计更新失败');
       track.pending = false;
       track.counted = true;
-      bridgeSend('XEE_LOG', { line: `已确认手动发送自动生成的回复草稿；今日回复计数 +1（帖子 ${tweetId}）。` });
+      bridgeSend('XEE_LOG', { line: `已确认手动发送自动生成的回复草稿；今日回复计数 +1（帖子 ${tweetId}）` });
     }).catch((error) => {
       track.pending = false;
       bridgeSend('XEE_LOG', { line: `手动回复已提交，但未能更新今日回复计数：${error.message || String(error)}` });
@@ -3132,7 +3133,7 @@
         || topLevelArticles().find((candidate) => getTweetId(candidate) === button.dataset.xeeTweetId);
     if (article && isOwnPost(article)) {
       button.remove();
-      showToast('已跳过自己的帖子，不生成回复。', 'info');
+      showToast('已跳过自己的帖子，不生成回复', 'info');
       return;
     }
     if (!article) return;
@@ -3193,17 +3194,17 @@
     const maxIdle = configuredTimeMs(settings.humanIdleMaxMs, 600000);
     nextHumanIdleAt = Date.now() + randomDelayBetween(minIdle, maxIdle);
     if (skipPause) {
-      bridgeSend('XEE_LOG', { line: `关注间隔短于真人暂停设置，已跳过本次额外 ${Math.round(pauseMs / 1000)} 秒暂停。` });
+      bridgeSend('XEE_LOG', { line: `关注间隔短于真人暂停设置，已跳过本次额外 ${Math.round(pauseMs / 1000)} 秒暂停` });
       return;
     }
     if (pauseMs > 0 && deferPause && flow) {
       flow.postReturnPauseMs = Math.max(Number(flow.postReturnPauseMs) || 0, pauseMs);
       saveFullReplyFlow(flow);
-      bridgeSend('XEE_LOG', { line: `随机真人节奏：完成 ${completedActions} 次操作后，将在返回主页后暂停 ${Math.round(pauseMs / 1000)} 秒。` });
+      bridgeSend('XEE_LOG', { line: `随机真人节奏：完成 ${completedActions} 次操作后，将在返回主页后暂停 ${Math.round(pauseMs / 1000)} 秒` });
       return;
     }
     if (pauseMs > 0) await wait(pauseMs);
-    bridgeSend('XEE_LOG', { line: `随机真人节奏：完成 ${completedActions} 次操作后暂停 ${Math.round(pauseMs / 1000)} 秒。` });
+    bridgeSend('XEE_LOG', { line: `随机真人节奏：完成 ${completedActions} 次操作后暂停 ${Math.round(pauseMs / 1000)} 秒` });
   }
 
   async function maybeHumanIdleBreak() {
@@ -3227,7 +3228,7 @@
       window.scrollBy({ top: distance, behavior: 'smooth' });
     }
     if (pauseMs > 0) await wait(pauseMs);
-    bridgeSend('XEE_LOG', { line: `随机真人浏览：空闲间隔到达，滚动 ${distance}px 并暂停 ${Math.round(pauseMs / 1000)} 秒。` });
+    bridgeSend('XEE_LOG', { line: `随机真人浏览：空闲间隔到达，滚动 ${distance}px 并暂停 ${Math.round(pauseMs / 1000)} 秒` });
     return true;
   }
 
@@ -3237,6 +3238,13 @@
     return rect.width > 0 && rect.height > 0
       && rect.bottom > 0 && rect.top < window.innerHeight
       && rect.right > 0 && rect.left < window.innerWidth;
+  }
+
+  // 元素已渲染到 DOM 且有尺寸（可能在视口外，可随后滚动到可视区域）。
+  function isRendered(element) {
+    if (!element?.isConnected || !element.getClientRects?.().length) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
   }
 
   function authorHandle(article) {
@@ -3378,10 +3386,10 @@
       if (blockedAutomationSkipLogged.size >= 500) blockedAutomationSkipLogged.clear();
       blockedAutomationSkipLogged.add(key);
       const reason = status === 'blocked'
-        ? '作者用户 ID 命中屏蔽名单。'
+        ? '作者用户 ID 命中屏蔽名单'
         : status === 'invalid-list'
-          ? '屏蔽名单中没有有效的数字用户 ID；为安全起见已跳过。'
-          : '尚未获取作者用户 ID，无法验证屏蔽名单。';
+          ? '屏蔽名单中没有有效的数字用户 ID；为安全起见已跳过'
+          : '尚未获取作者用户 ID，无法验证屏蔽名单';
       bridgeSend('XEE_LOG', { line: `${action}已跳过帖子 ${tweetId}：${reason}` });
     }
     return true;
@@ -3412,7 +3420,7 @@
 
   async function recordConfirmedFollow(handle) {
     const result = await bumpDaily('follow', handle);
-    if (!result?.ok) throw new Error(result?.error || '每日关注统计更新失败。');
+    if (!result?.ok) throw new Error(result?.error || '每日关注统计更新失败');
   }
 
   function likeButtonForArticle(article) {
@@ -3458,7 +3466,7 @@
       const likeLimit = Math.max(1, Number(settings.dailyLikeLimit) || 100);
       if (Number(dailyStatus.likeCount || 0) >= likeLimit) {
         state.status = 'capped';
-        bridgeSend('XEE_LOG', { line: `已到每日自动点赞上限 ${likeLimit}，跳过回复目标 ${tweetId}。` });
+        bridgeSend('XEE_LOG', { line: `已到每日自动点赞上限 ${likeLimit}，跳过回复目标 ${tweetId}` });
         return false;
       }
       await wait(randomBetween(
@@ -3479,7 +3487,7 @@
       }
       if (Number(dailyStatus.likeCount || 0) >= likeLimit) {
         state.status = 'capped';
-        bridgeSend('XEE_LOG', { line: `已到每日自动点赞上限 ${likeLimit}，跳过回复目标 ${tweetId}。` });
+        bridgeSend('XEE_LOG', { line: `已到每日自动点赞上限 ${likeLimit}，跳过回复目标 ${tweetId}` });
         return false;
       }
       if (!await clickLikeIfAvailable(article)) {
@@ -3489,7 +3497,7 @@
       await bumpDaily('like', tweetId);
       state.status = 'done';
       await recordAutomatedAction();
-      bridgeSend('XEE_LOG', { line: `回复时已点赞当前回复目标 ${tweetId}。` });
+      bridgeSend('XEE_LOG', { line: `回复时已点赞当前回复目标 ${tweetId}` });
       return true;
     } catch (error) {
       state.status = 'failed';
@@ -3508,7 +3516,7 @@
 
     const openReply = findOpenReplyComposer();
     if (openReply && openReply.tweetId !== String(tweetId)) {
-      bridgeSend('XEE_LOG', { line: `跳过帖子 ${tweetId}：页面已有其他帖子的回复框，避免回复错帖。` });
+      bridgeSend('XEE_LOG', { line: `跳过帖子 ${tweetId}：页面已有其他帖子的回复框，避免回复错帖` });
       return false;
     }
     await wait(randomBetween(
@@ -3524,7 +3532,7 @@
       replyButton.click();
       editor = await waitForReplyComposer(article, 10000);
     }
-    if (!editor) throw new Error('回复草稿：未找到与目标帖子关联的 X 回复框。');
+    if (!editor) throw new Error('回复草稿：未找到与目标帖子关联的 X 回复框');
     const currentDraftState = composerDraftStates.get(editor) || activeDraftGenerations.get(tweetId);
     if (currentDraftState?.tweetId === tweetId && currentDraftState.status === 'generating') {
       const end = Date.now() + 65000;
@@ -3674,16 +3682,16 @@
 
   function fullReplyPromptContext(article, comments, { requireComments = true } = {}) {
     const relevantComments = Array.isArray(comments) ? comments.filter((comment) => String(comment || '').trim()) : [];
-    if (requireComments && !relevantComments.length) throw new Error('评论区尚未加载到相关评论；本次未请求 AI。');
+    if (requireComments && !relevantComments.length) throw new Error('评论区尚未加载到相关评论；本次未请求 AI');
     const postText = getPostText(article).slice(0, 2500);
     const isComment = articleIsReply(article);
     const targetLabel = isComment ? '目标评论' : '原帖内容';
     if (!isComment) {
       if (!relevantComments.length) {
-        return `${targetLabel}：\n${postText}\n\n请针对原帖撰写自然、相关的回复；不要照搬原文。`;
+        return `${targetLabel}：\n${postText}\n\n请针对原帖撰写自然、相关的回复；不要照搬原文`;
       }
       const commentText = relevantComments.map((comment, index) => `${index + 1}. ${comment}`).join('\n');
-      return `${targetLabel}：\n${postText}\n\n相关评论（已排除广告）：\n${commentText}\n\n请结合原帖和评论语境，针对原帖撰写自然、相关的回复；不要复述评论列表。`;
+      return `${targetLabel}：\n${postText}\n\n相关评论（已排除广告）：\n${commentText}\n\n请结合原帖和评论语境，针对原帖撰写自然、相关的回复；不要复述评论列表`;
     }
     // Replying to a comment: the comment's parent post is part of the thread
     // context, not a sibling comment. Split them so the model does not confuse
@@ -3707,13 +3715,13 @@
     if (siblingComments.length) {
       sections.push(`其他评论（已排除广告）：\n${siblingComments.slice(0, 6).map((comment, index) => `${index + 1}. ${comment}`).join('\n')}`);
     }
-    return `${sections.join('\n\n')}\n\n请针对目标评论撰写自然、相关的回复，可以呼应原帖语境；不要照搬原文，也不要复述评论列表。`;
+    return `${sections.join('\n\n')}\n\n请针对目标评论撰写自然、相关的回复，可以呼应原帖语境；不要照搬原文，也不要复述评论列表`;
   }
 
   async function waitFullAutoStep(stepLabel = '操作') {
     const isLongPause = Math.random() < 0.09;
     const delay = isLongPause ? randomBetween(4000, 7500) : randomBetween(500, 2000);
-    if (isLongPause) bridgeSend('XEE_LOG', { line: `全自动回复在「${stepLabel}」前随机暂停 ${Math.round(delay / 1000)} 秒。` });
+    if (isLongPause) bridgeSend('XEE_LOG', { line: `全自动回复在「${stepLabel}」前随机暂停 ${Math.round(delay / 1000)} 秒` });
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
 
@@ -3875,7 +3883,7 @@
     if (await isDone(tweetId, 'like') || isArticleLiked(article)) return false;
     const likeLimit = Math.max(1, Number(settings.dailyLikeLimit) || 100);
     if (Number(dailyStatus.likeCount || 0) >= likeLimit) {
-      bridgeSend('XEE_LOG', { line: `已到每日自动点赞上限 ${likeLimit}，全自动回复不再点赞帖子 ${tweetId}。` });
+      bridgeSend('XEE_LOG', { line: `已到每日自动点赞上限 ${likeLimit}，全自动回复不再点赞帖子 ${tweetId}` });
       return false;
     }
     if (!skipStepWait) await waitFullAutoStep('点赞');
@@ -3893,7 +3901,7 @@
       flow.phase = 'manual-review';
       flow.lastError = String(message || '').slice(0, 300);
       saveFullReplyFlow(flow);
-      showToast(message || '全自动回复已暂停，请检查当前帖子。', 'error');
+      showToast(message || '全自动回复已暂停，请检查当前帖子', 'error');
       return;
     }
     flow.phase = 'returning';
@@ -3938,7 +3946,7 @@
     if (flow.phase === 'submitting') {
       await requestBridge('XEE_MARK_DONE', { tweetId, kind: 'reply' }, 8000);
       doneCache.set(`${tweetId}:reply`, true);
-      beginFullReplyReturn(flow, { manualReview: true, message: '页面在发送回复时重新加载，发送状态不确定；为避免重复，已暂停自动化，请手动检查当前帖子。' });
+      beginFullReplyReturn(flow, { manualReview: true, message: '页面在发送回复时重新加载，发送状态不确定；为避免重复，已暂停自动化，请手动检查当前帖子' });
       return false;
     }
     if (flow.phase === 'manual-review') return false;
@@ -3950,14 +3958,14 @@
 
     const replyLimit = dailyReplyLimitReached();
     if (replyLimit) {
-      bridgeSend('XEE_LOG', { line: `已到每日自动回复上限 ${replyLimit}，不再发送新回复并返回主页。` });
-      beginFullReplyReturn(flow, { message: `已达到每日自动回复上限（${replyLimit} 条），已返回主页。` });
+      bridgeSend('XEE_LOG', { line: `已到每日自动回复上限 ${replyLimit}，不再发送新回复并返回主页` });
+      beginFullReplyReturn(flow, { message: `已达到每日自动回复上限（${replyLimit} 条），已返回主页` });
       return true;
     }
 
     const article = await waitForTweetArticle(tweetId, 9000);
     if (!article) {
-      beginFullReplyReturn(flow, { message: '未能在帖子详情页找到原帖，已返回主页。' });
+      beginFullReplyReturn(flow, { message: '未能在帖子详情页找到原帖，已返回主页' });
       return true;
     }
     if (shouldSkipBlockedAutomation(article, '全自动回复')) {
@@ -3966,20 +3974,20 @@
     }
     if (isOwnPost(article) || isPromotedArticle(article) || !getPostText(article)
       || (settings.chineseOnly && !settings.aiFollowPostLanguage && !isChinesePost(article))) {
-      bridgeSend('XEE_LOG', { line: `全自动回复跳过帖子 ${tweetId}：自己的帖子、广告或不符合内容筛选。` });
+      bridgeSend('XEE_LOG', { line: `全自动回复跳过帖子 ${tweetId}：自己的帖子、广告或不符合内容筛选` });
       beginFullReplyReturn(flow);
       return true;
     }
 
     const openReply = findOpenReplyComposer();
     if (openReply && openReply.tweetId !== tweetId) {
-      beginFullReplyReturn(flow, { manualReview: true, message: '详情页已有其他帖子的回复框，为避免发错内容，自动化已暂停。' });
+      beginFullReplyReturn(flow, { manualReview: true, message: '详情页已有其他帖子的回复框，为避免发错内容，自动化已暂停' });
       return false;
     }
     if (openReply && replyEditorText(openReply.editor)
       && !matchesFullReplyGeneratedDraft(flow, openReply.editor)
       && !isXPrefilledMentionOnly(article, openReply.editor)) {
-      beginFullReplyReturn(flow, { manualReview: true, message: '检测到已有回复草稿；自动化不会覆盖或发送，请检查当前回复框。' });
+      beginFullReplyReturn(flow, { manualReview: true, message: '检测到已有回复草稿；自动化不会覆盖或发送，请检查当前回复框' });
       return false;
     }
     const editorAtStart = openReply?.tweetId === tweetId ? openReply.editor : findReplyComposerForArticle(article);
@@ -4003,7 +4011,7 @@
         // Only require comments when the target is a top-level post; a
         // comment-reply target often has no visible replies of its own.
         if (!comments.length && !articleIsReply(article)) {
-          throw new Error('等待评论区加载超时；全自动回复未请求 AI。');
+          throw new Error('等待评论区加载超时；全自动回复未请求 AI');
         }
         if (!pageAutomation.autoReplyFull || !article.isConnected) return false;
         flow.commentCount = comments.length;
@@ -4022,17 +4030,17 @@
       let editor = findReplyComposerForArticle(article);
       if (!editor) {
         const replyButton = replyAction(article);
-        if (!replyButton || !isVisible(replyButton)) throw new Error('未找到原帖的回复按钮。');
+        if (!replyButton || !isVisible(replyButton)) throw new Error('未找到原帖的回复按钮');
         await waitFullAutoStep('打开回复框');
         replyButton.click();
         editor = await waitForReplyComposer(article, 10000);
       }
-      if (!editor) throw new Error('回复框加载超时。');
+      if (!editor) throw new Error('回复框加载超时');
       rememberOwnHandleFromEditor(editor);
       let replyText = '';
       const isGeneratedDraft = matchesFullReplyGeneratedDraft(flow, editor);
       if (replyEditorText(editor) && !isGeneratedDraft && !isXPrefilledMentionOnly(article, editor)) {
-        beginFullReplyReturn(flow, { manualReview: true, message: '回复框已有用户草稿；为避免覆盖或误发，自动化已暂停。' });
+        beginFullReplyReturn(flow, { manualReview: true, message: '回复框已有用户草稿；为避免覆盖或误发，自动化已暂停' });
         return false;
       }
       if (isGeneratedDraft) {
@@ -4041,7 +4049,7 @@
         replyText = String(flow.generatedReplyText || '').trim();
       } else {
         if (!clearXPrefilledMention(article, editor)) {
-          beginFullReplyReturn(flow, { manualReview: true, message: '无法安全清理 X 自动添加的用户名；自动化已暂停，请检查回复框。' });
+          beginFullReplyReturn(flow, { manualReview: true, message: '无法安全清理 X 自动添加的用户名；自动化已暂停，请检查回复框' });
           return false;
         }
         flow.generatedReplyText = '';
@@ -4051,7 +4059,7 @@
         const context = fullReplyPromptContext(article, comments, { requireComments: false });
         const candidates = await generateCandidates(article, selectedTemplate(), 1, { postTextOverride: context });
         replyText = String(candidates?.[0] || '').trim();
-        if (!replyText) throw new Error('AI 没有返回可用的回复内容。');
+        if (!replyText) throw new Error('AI 没有返回可用的回复内容');
         if (shouldSkipBlockedAutomation(article, '全自动回复')) {
           beginFullReplyReturn(flow);
           return true;
@@ -4062,7 +4070,7 @@
         saveFullReplyFlow(flow);
         const insertedEditor = await insertReplyTextReliably(article, replyText, editor, { preserveNonEmpty: true });
         if (!insertedEditor || !replyEditorMatches(insertedEditor, replyText)) {
-          throw new Error('回复框没有准确接收 AI 回复内容；为避免误发，自动化已暂停。');
+          throw new Error('回复框没有准确接收 AI 回复内容；为避免误发，自动化已暂停');
         }
         editor = insertedEditor;
         replyText = replyEditorText(editor);
@@ -4070,15 +4078,15 @@
         flow.phase = 'drafted';
         saveFullReplyFlow(flow);
       }
-      if (!replyText) throw new Error('没有可发送的回复内容。');
+      if (!replyText) throw new Error('没有可发送的回复内容');
       await waitFullAutoStep('发送回复');
       if (!pageAutomation.autoReplyFull || !article.isConnected || isOwnPost(article)) return false;
       if (shouldSkipBlockedAutomation(article, '全自动回复')) {
-        beginFullReplyReturn(flow, { manualReview: true, message: '作者命中屏蔽名单；自动化不会发送，草稿保留在回复框中，请检查。' });
+        beginFullReplyReturn(flow, { manualReview: true, message: '作者命中屏蔽名单；自动化不会发送，草稿保留在回复框中，请检查' });
         return false;
       }
       if (!replyEditorMatches(editor, replyText)) {
-        beginFullReplyReturn(flow, { manualReview: true, message: '回复内容在发送前发生变化；自动化不会发送或覆盖，请检查回复框中的草稿。' });
+        beginFullReplyReturn(flow, { manualReview: true, message: '回复内容在发送前发生变化；自动化不会发送或覆盖，请检查回复框中的草稿' });
         return false;
       }
       const composerRoot = findReplyComposerRoot(editor);
@@ -4086,17 +4094,17 @@
       const submitForm = editor.closest('form');
       if (!pageAutomation.autoReplyFull || !article.isConnected) return false;
       if (shouldSkipBlockedAutomation(article, '全自动回复')) {
-        beginFullReplyReturn(flow, { manualReview: true, message: '作者命中屏蔽名单；自动化不会发送，草稿保留在回复框中，请检查。' });
+        beginFullReplyReturn(flow, { manualReview: true, message: '作者命中屏蔽名单；自动化不会发送，草稿保留在回复框中，请检查' });
         return false;
       }
       if (!replyEditorMatches(editor, replyText)) {
-        beginFullReplyReturn(flow, { manualReview: true, message: '回复内容在发送前发生变化；自动化不会发送或覆盖，请检查回复框中的草稿。' });
+        beginFullReplyReturn(flow, { manualReview: true, message: '回复内容在发送前发生变化；自动化不会发送或覆盖，请检查回复框中的草稿' });
         return false;
       }
       const replyLimitBeforeSend = dailyReplyLimitReached();
       if (replyLimitBeforeSend) {
-        bridgeSend('XEE_LOG', { line: `已到每日自动回复上限 ${replyLimitBeforeSend}，回复未发送。` });
-        beginFullReplyReturn(flow, { manualReview: true, message: `已达到每日自动回复上限（${replyLimitBeforeSend} 条）；回复未发送，草稿保留，请检查。` });
+        bridgeSend('XEE_LOG', { line: `已到每日自动回复上限 ${replyLimitBeforeSend}，回复未发送` });
+        beginFullReplyReturn(flow, { manualReview: true, message: `已达到每日自动回复上限（${replyLimitBeforeSend} 条）；回复未发送，草稿保留，请检查` });
         return false;
       }
       const submittedAt = Date.now();
@@ -4123,13 +4131,13 @@
         editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
         editor.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
       } else {
-        throw new Error('发送按钮仍不可用；生成内容仍保留在回复框中。');
+        throw new Error('发送按钮仍不可用；生成内容仍保留在回复框中');
       }
       const sent = await waitForAutoReplySent(tweetId, replyText, previousReplyIds, submittedAt);
       if (!sent) {
         await requestBridge('XEE_MARK_DONE', { tweetId, kind: 'reply' }, 8000);
         doneCache.set(`${tweetId}:reply`, true);
-        beginFullReplyReturn(flow, { manualReview: true, message: '发送状态无法确认；为避免重复发送，已暂停自动化，请检查回复框和帖子。' });
+        beginFullReplyReturn(flow, { manualReview: true, message: '发送状态无法确认；为避免重复发送，已暂停自动化，请检查回复框和帖子' });
         return false;
       }
 
@@ -4139,14 +4147,14 @@
         await requestBridge('XEE_MARK_DONE', { tweetId, kind: 'reply' }, 8000);
       }
       const usedCommentCount = Math.max(comments.length, Number(flow.commentCount) || 0);
-      bridgeSend('XEE_LOG', { line: `全自动回复已发送到帖子 ${tweetId}；提示上下文包含 ${usedCommentCount} 条非广告评论。` });
+      bridgeSend('XEE_LOG', { line: `全自动回复已发送到帖子 ${tweetId}；提示上下文包含 ${usedCommentCount} 条非广告评论` });
       await recordAutomatedAction({ deferPause: true, flow });
       if (pageAutomation.autoReplyFull && flow.likeOrder === 'after' && settings.autoLike) {
         await fullAutoLikeTarget(article, { deferPause: true, flow, skipStepWait: true });
       }
       const returnDelayMs = randomBetween(0, 1000);
       await new Promise((resolve) => setTimeout(resolve, returnDelayMs));
-      bridgeSend('XEE_LOG', { line: `回复已发送，等待 ${returnDelayMs}ms 后返回主页。` });
+      bridgeSend('XEE_LOG', { line: `回复已发送，等待 ${returnDelayMs}ms 后返回主页` });
       beginFullReplyReturn(flow);
       return true;
     } catch (error) {
@@ -4154,9 +4162,9 @@
       const text = replyEditorText(currentEditor);
       bridgeSend('XEE_LOG', { line: `全自动回复未能处理帖子 ${tweetId}：${error.message || String(error)}` });
       if (text) {
-        beginFullReplyReturn(flow, { manualReview: true, message: `${error.message || '回复处理失败'}；草稿保留在回复框中，请检查后手动处理。` });
+        beginFullReplyReturn(flow, { manualReview: true, message: `${error.message || '回复处理失败'}；草稿保留在回复框中，请检查后手动处理` });
       } else {
-        beginFullReplyReturn(flow, { message: error.message || '回复处理失败，已返回主页。' });
+        beginFullReplyReturn(flow, { message: error.message || '回复处理失败，已返回主页' });
       }
       return true;
     } finally {
@@ -4190,12 +4198,12 @@
     if (!pageAutomation.autoReplyFull) return false;
     const replyLimitOnHome = dailyReplyLimitReached();
     if (replyLimitOnHome) {
-      const notice = `已到每日自动回复上限 ${replyLimitOnHome}，全自动回复已暂停。`;
+      const notice = `已到每日自动回复上限 ${replyLimitOnHome}，全自动回复已暂停`;
       setFollowAutomationStatusNotice(notice, 8000);
       showToast(notice, 'info');
       if (Date.now() - replyLimitNoticeAt > 60000) {
         replyLimitNoticeAt = Date.now();
-        bridgeSend('XEE_LOG', { line: `已到每日自动回复上限 ${replyLimitOnHome}，全自动回复暂停。` });
+        bridgeSend('XEE_LOG', { line: `已到每日自动回复上限 ${replyLimitOnHome}，全自动回复暂停` });
       }
       return false;
     }
@@ -4746,15 +4754,27 @@
     // The account list may virtualize/recycle rows while a cooldown check is
     // awaiting storage. Re-resolve by handle and verify the row still belongs
     // to this user immediately before clicking.
-    const liveCard = currentFollowCardForHandle(handle, result?.container);
+    let liveCard = currentFollowCardForHandle(handle, result?.container);
     if (!liveCard || !userHandlesIn(liveCard.container).includes(handle)) return notConfirmed;
     // This is the final guard shared by every automatic-follow path, whether
     // basic auto-follow is enabled or a full-fission flow has just been stopped.
     if (!userCardHasBlueVerification(liveCard.container)) {
       return { ...notConfirmed, skipped: 'unverified' };
     }
+    // 先用紫色边框选中目标并滚动到可视区域，再读取并点击按钮。
+    try { liveCard.container.scrollIntoView?.({ block: 'center', behavior: 'smooth' }); } catch (_) {}
+    const highlighted = highlightRelationCard(handle, { container: liveCard.container, smooth: true });
+    if (highlighted) {
+      await wait(480);
+      if (Boolean(fullAutomation) !== Boolean(pageAutomation.autoFollowFull)) return notConfirmed;
+      liveCard = currentFollowCardForHandle(handle, liveCard.container) || liveCard;
+      if (!userHandlesIn(liveCard.container).includes(handle)) return notConfirmed;
+    }
     let button = followButtonForUserCard(liveCard.container);
-    if (!button || !isVisible(button)) return notConfirmed;
+    if (!button || !isVisible(button)) {
+      try { button?.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+      if (!button || !isVisible(button)) return notConfirmed;
+    }
     if (followButtonIsAlreadyHandled(button)) return { confirmed: true, clicked: false };
     if (!followButtonCanBeClicked(button)) return notConfirmed;
     const action = isFollowBackControl(button) ? '回关' : '关注';
@@ -4803,9 +4823,10 @@
       if (!handle || ownHandleSet().has(handle)) continue;
       if (followWasProcessed(flow, handle)) continue;
       if (Number(flow.profileFailures?.[handle]) >= 2) continue;
-      if (!isVisible(card.container)) continue;
+      // 允许已渲染但不在视口内的卡片进入候选：点击前会滚动到可视区域并高亮。
+      if (!isRendered(card.container)) continue;
       const button = followButtonForUserCard(card.container);
-      if (!button || !isVisible(button)) continue;
+      if (!button || !isRendered(button)) continue;
       if (followButtonIsAlreadyHandled(button)) {
         markFollowProcessed(flow, handle, 'already-following');
         changed = true;
@@ -4828,8 +4849,18 @@
   function findUserCardContainerOnPage(handle) {
     const normalized = validHandle(handle);
     if (!normalized) return null;
-    const card = collectUserSearchCards().find((result) => result.handle === normalized);
-    return card?.container || null;
+    const cards = collectUserSearchCards().filter((result) => result.handle === normalized);
+    if (!cards.length) return null;
+    // 虚拟列表里同一个账号可能同时存在多份卡片（旧位置残留 + 新渲染）。
+    // 优先返回可视区域内且带有可点击关注/取关按钮的那一份。
+    const score = (item) => {
+      const button = followButtonForUserCard(item.container);
+      return (isVisible(item.container) ? 8 : 0)
+        + (isVisible(button) ? 6 : 0)
+        + (button && followButtonCanBeClicked(button) ? 2 : 0)
+        + (item.container.matches?.('[data-testid="UserCell"]') ? 1 : 0);
+    };
+    return cards.slice().sort((a, b) => score(b) - score(a))[0].container;
   }
 
   function pickWeightedFollowCandidate(candidates) {
@@ -4983,12 +5014,12 @@
       if (followCooldownRemainingMs() > 0) {
         flow.nextAllowedAt = Math.max(Date.now() + followCooldownRemainingMs(), Number(flow.nextAllowedAt) || 0);
         saveFollowFlow(flow);
-        setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停。', 5000);
+        setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停', 5000);
         return false;
       }
       flow.nextAllowedAt = Date.now() + 1800;
       saveFollowFlow(flow);
-      setFollowAutomationStatusNotice(`暂未确认对 @${handle} 的操作，将稍后重试。`, 5000);
+      setFollowAutomationStatusNotice(`暂未确认对 @${handle} 的操作，将稍后重试`, 5000);
       return false;
     }
 
@@ -4999,11 +5030,11 @@
       flow.nextAllowedAt = flow.lastFollowAt + followIntervalDelay();
       flow.lastResult = 'followed';
       const action = followResult.action || '关注';
-      setFollowAutomationStatusNotice(`已${action}蓝 V 用户 @${handle}。`, 6500);
+      setFollowAutomationStatusNotice(`已${action}蓝 V 用户 @${handle}`, 6500);
       await recordConfirmedFollow(handle).catch((error) => {
         bridgeSend('XEE_LOG', { line: `已确认${action} @${handle}，但今日关注统计更新失败：${error.message || String(error)}` });
       });
-      bridgeSend('XEE_LOG', { line: `已确认${action}蓝 V 用户 @${handle}（${profile.followers} 粉丝 / ${profile.following} 关注${evaluation.mutual ? '，简介含回关关键词' : ''}）。` });
+      bridgeSend('XEE_LOG', { line: `已确认${action}蓝 V 用户 @${handle}（${profile.followers} 粉丝 / ${profile.following} 关注${evaluation.mutual ? '，简介含回关关键词' : ''}）` });
       await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() });
 
       if (pageAutomation.autoFollowFull) {
@@ -5015,7 +5046,7 @@
       }
     } else {
       flow.lastResult = 'already-following';
-      bridgeSend('XEE_LOG', { line: `用户 @${handle} 已处于关注状态，未重复操作。` });
+      bridgeSend('XEE_LOG', { line: `用户 @${handle} 已处于关注状态，未重复操作` });
     }
     saveFollowFlow(flow);
     return true;
@@ -5072,7 +5103,7 @@
       }
       if (added) {
         flow.seeds = flow.seeds.slice(0, FOLLOW_MAX_SEEDS);
-        bridgeSend('XEE_LOG', { line: `裂变：从 @${seed} 的关注者中补充 ${added} 个合格蓝 V 种子。` });
+        bridgeSend('XEE_LOG', { line: `裂变：从 @${seed} 的关注者中补充 ${added} 个合格蓝 V 种子` });
       }
     }
     navigateForFollow(`/${seed}/verified_followers`, flow);
@@ -5086,19 +5117,30 @@
   const RELATION_FLOW_KEY = 'xee-auto-relation-flow-v1';
   const RELATION_MAX_ITEMS = 300;
   const RELATION_PAGE_SIZE = 100;
-  const RELATION_MAX_PAGES = 6;
+  // 逐页拉取关系列表，直到凑够本次运行上限（默认 50）或翻完上限页数。
+  const RELATION_MAX_FETCH_PAGES = 40;
   const RELATION_VERIFY_TTL_MS = 10 * 60 * 1000;
   const RELATION_MAX_ATTEMPTS = 3;
+  const RELATION_DEFAULT_PER_RUN = 50;
   const RELATION_SPECS = {
     unfollowNonBlueV: {
-      label: '一键取关', verb: '取关', listPath: 'following', want: 'unfollow', targetIsBlue: false,
-      empty: '关注列表中没有需要取关的非蓝 V 账号。',
+      label: '一键取关', verb: '取关', listPath: 'following', fetchKind: 'following',
+      want: 'unfollow', targetIsBlue: false,
+      empty: '关注列表中没有需要取关的非蓝 V 账号',
     },
     followBlueFollowers: {
-      label: '一键回关', verb: '回关', listPath: 'followers', want: 'follow', targetIsBlue: true,
-      empty: '粉丝列表中没有需要回关的蓝 V 账号。',
+      // 回关蓝 V 粉丝在自己的「认证账号粉丝」页面操作，与关注列表区分开。
+      label: '一键回关', verb: '回关', listPath: 'verified_followers', fetchKind: 'followers',
+      want: 'follow', targetIsBlue: true,
+      empty: '认证账号粉丝中没有需要回关的蓝 V 账号',
     },
   };
+
+  function relationRunLimit() {
+    const raw = Number(settings.unfollowMaxPerRun);
+    const limit = Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : RELATION_DEFAULT_PER_RUN;
+    return Math.max(1, Math.min(5000, limit));
+  }
   let relationFlow = null;
   let relationRunning = false;
 
@@ -5131,6 +5173,7 @@
     if (typeof flow.ownHandle !== 'string') flow.ownHandle = '';
     if (!Number(flow.processedCount)) flow.processedCount = 0;
     if (!Number(flow.nextAllowedAt)) flow.nextAllowedAt = 0;
+    if (typeof flow.limitReached !== 'boolean') flow.limitReached = false;
     return flow;
   }
 
@@ -5203,7 +5246,7 @@
       for (const node of document.querySelectorAll('.xee-relation-highlight')) node.classList.remove('xee-relation-highlight');
     }
     saveRelationFlow(flow);
-    bridgeSend('XEE_LOG', { line: `${RELATION_SPECS[feature].label}：开始获取账号列表。` });
+    bridgeSend('XEE_LOG', { line: `${RELATION_SPECS[feature].label}：开始获取账号列表` });
     updateAutomationStatus();
     void automationTick();
   }
@@ -5216,35 +5259,6 @@
       if (!response.ok || !Array.isArray(response.users)) return null;
       return { users: response.users, cursor: response.cursor || '' };
     });
-  }
-
-  async function fetchRelationAccounts(flow, kind) {
-    const handle = relationOwnHandle(flow);
-    if (!handle) return { ok: false, error: '无法识别当前登录的 X 账号，请刷新页面后重试。' };
-    flow.ownHandle = handle;
-    const seen = new Set();
-    const accounts = [];
-    let cursor = '';
-    let pages = 0;
-    while (pages < RELATION_MAX_PAGES && accounts.length < RELATION_MAX_ITEMS) {
-      const page = await fetchRelationPage(kind, handle, cursor);
-      if (!page) {
-        if (!pages) return { ok: false, error: '获取账号列表失败，请稍后重试。' };
-        break;
-      }
-      pages += 1;
-      for (const raw of page.users) {
-        const accountHandle = validHandle(raw?.handle);
-        if (!accountHandle || seen.has(accountHandle)) continue;
-        seen.add(accountHandle);
-        accounts.push({ ...raw, handle: accountHandle });
-        if (accounts.length >= RELATION_MAX_ITEMS) break;
-      }
-      if (!page.cursor || page.cursor === cursor) break;
-      cursor = page.cursor;
-    }
-    if (!accounts.length) return { ok: false, error: '获取账号列表失败，请稍后重试。' };
-    return { ok: true, accounts };
   }
 
   function relationButtonState(button) {
@@ -5273,15 +5287,33 @@
     )) || null;
   }
 
-  function relationSheetConfirmButton() {
-    const sheet = document.querySelector('[role="alertdialog"], [data-testid="SheetDialog"]');
-    if (!sheet) return null;
-    const direct = sheet.querySelector('[data-testid="confirmationSheetConfirm"]');
-    if (direct) return direct;
-    return Array.from(sheet.querySelectorAll('button, [role="button"]')).find((candidate) => (
-      /^(?:unfollow|取消关注|取消關注|取关|取消追蹤|取消追踪|フォロー解除|팔로우 취소|seguir|ne plus suivre|dejar de seguir)/i
-        .test(`${candidate.textContent || ''} ${candidate.getAttribute('aria-label') || ''}`.trim())
+  // 仅判断卡片当前按钮状态（不要求按钮在视口内），用于在滚动/高亮之前
+  // 跳过已经关注或已经取关的账号。
+  function relationCardButtonStateAny(container, want) {
+    if (!container?.querySelectorAll) return null;
+    const buttons = Array.from(container.querySelectorAll('button, [role="button"], a[role="button"]'));
+    return buttons.find((button) => (
+      !button.closest('.xee-heat-badge, .xee-ai-panel, .xee-leaderboard, .xee-automation-status')
+      && relationButtonState(button) === want
+      && !button.disabled
+      && button.getAttribute('aria-disabled') !== 'true'
     )) || null;
+  }
+
+  function relationSheetConfirmButton() {
+    // 直接查找 X 确认弹层的主按钮（不同版本外层的 testid/role 可能不同）。
+    const direct = document.querySelector('[data-testid="confirmationSheetConfirm"]');
+    if (direct && !direct.disabled && direct.getAttribute('aria-disabled') !== 'true') return direct;
+    const sheets = Array.from(document.querySelectorAll('[role="alertdialog"], [role="dialog"], [data-testid="SheetDialog"], [data-testid="confirmationSheetDialog"], [data-testid="modalDialog"]'));
+    for (const sheet of sheets) {
+      if (direct && sheet.contains(direct)) return direct;
+      const match = Array.from(sheet.querySelectorAll('button, [role="button"]')).find((candidate) => (
+        /^(?:unfollow|取消关注|取消關注|取关|取消追蹤|取消追踪|フォロー解除|팔로우 취소|seguir|ne plus suivre|dejar de seguir)/i
+          .test(`${candidate.textContent || ''} ${candidate.getAttribute('aria-label') || ''}`.trim())
+      ));
+      if (match && !match.disabled && match.getAttribute('aria-disabled') !== 'true') return match;
+    }
+    return null;
   }
 
   async function clickRelationAction(flow, handle, card, want) {
@@ -5297,7 +5329,11 @@
       await wait(80);
       if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
       const message = followRateLimitMessageFromUi();
-      if (message) { noteFollowRateLimit(message); return { ok: false, rateLimited: true }; }
+      if (message) {
+        // 用全新的上下文记录限流：关系流程不是 clickFollowButton，避免复用旧的 rateLimited 标记导致冷却不刷新。
+        noteFollowRateLimit(message, { rateLimited: false });
+        return { ok: false, rateLimited: true };
+      }
       const confirm = relationSheetConfirmButton();
       if (confirm && !confirm.disabled && !confirmClicked) {
         confirmClicked = true;
@@ -5312,13 +5348,74 @@
     return { ok: false, pending: true };
   }
 
-  function highlightRelationCard(handle) {
+  function highlightRelationCard(handle, { container = null, smooth = false } = {}) {
     for (const node of document.querySelectorAll('.xee-relation-highlight')) node.classList.remove('xee-relation-highlight');
-    const card = findUserCardContainerOnPage(handle);
+    const card = container || findUserCardContainerOnPage(handle);
     if (!card) return null;
-    const target = card.closest('[data-testid="UserCell"]') || card;
-    try { target.classList.add('xee-relation-highlight'); target.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+    const target = card.closest?.('[data-testid="UserCell"]') || card;
+    try {
+      target.classList.add('xee-relation-highlight');
+      target.scrollIntoView({ block: 'center', behavior: smooth ? 'smooth' : 'instant' });
+    } catch (_) {}
     return target;
+  }
+
+  // 在虚拟滚动的关系列表里模拟用户滚动，直到目标卡片进入 DOM/可视区域，
+  // 让整个取关/回关过程可见（滚动 + 紫色高亮定位）。
+  async function revealRelationCard(flow, handle, { maxSteps = 30 } = {}) {
+    let card = findUserCardContainerOnPage(handle);
+    if (card) return card;
+    const atBottom = () => {
+      const y = Number(window.scrollY) || 0;
+      const height = Number(document.documentElement?.scrollHeight) || 0;
+      return y + window.innerHeight >= height - 24;
+    };
+    const stepDown = async () => {
+      const step = Math.max(320, Math.round(window.innerHeight * 0.72));
+      try { window.scrollBy({ top: step, behavior: 'smooth' }); }
+      catch (_) { window.scrollBy(0, step); }
+      // 等待平滑滚动停下，同时每 160ms 检查目标卡片是否已经被渲染出来。
+      const settleDeadline = Date.now() + 1600;
+      await wait(240);
+      let lastY = Number(window.scrollY) || 0;
+      let stable = 0;
+      while (Date.now() < settleDeadline) {
+        if (!relationFeatureActive(flow.feature)) return null;
+        card = findUserCardContainerOnPage(handle);
+        if (card) return card;
+        const y = Number(window.scrollY) || 0;
+        stable = Math.abs(y - lastY) < 2 ? stable + 1 : 0;
+        if (stable >= 2) break;
+        lastY = y;
+        await wait(160);
+      }
+      return null;
+    };
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (let step = 0; step < maxSteps; step += 1) {
+        if (!relationFeatureActive(flow.feature)) return null;
+        const found = await stepDown();
+        if (found) return found;
+        if (!relationFeatureActive(flow.feature)) return null;
+        if (atBottom()) {
+          // 已到底部：给 X 的懒加载一次机会追加新卡片。
+          await wait(900);
+          if (!relationFeatureActive(flow.feature)) return null;
+          card = findUserCardContainerOnPage(handle);
+          if (card) return card;
+          break;
+        }
+      }
+      if (pass === 0) {
+        // 目标可能位于已经滚过的上方：回到列表顶部再向下扫描一次。
+        try { window.scrollTo({ top: 0, behavior: 'instant' }); } catch (_) { window.scrollTo(0, 0); }
+        await wait(700);
+        if (!relationFeatureActive(flow.feature)) return null;
+        card = findUserCardContainerOnPage(handle);
+        if (card) return card;
+      }
+    }
+    return null;
   }
 
   async function processRelationTarget(flow, item) {
@@ -5326,6 +5423,14 @@
     const handle = validHandle(item?.handle);
     if (!handle) return { ok: false, skipped: true, reason: 'invalid' };
     if (ownHandleSet().has(handle)) return { ok: false, skipped: true, reason: 'own-account' };
+    // 处于关注冷却（频率限制）时不点击，保留队列项并等待冷却结束后自动重试。
+    const cooldown = followCooldownRemainingMs();
+    if (cooldown > 0) {
+      flow.nextAllowedAt = Math.max(Number(flow.nextAllowedAt) || 0, Date.now() + cooldown);
+      saveRelationFlow(flow);
+      setFollowAutomationStatusNotice(`关注限流冷却中，等待约 ${Math.ceil(cooldown / 1000)} 秒后继续`, 6000);
+      return { ok: false, rateLimited: true };
+    }
 
     // 操作前用资料接口复核蓝 V 状态，避免误取关蓝 V 或误回关非蓝 V。
     // 无法读取资料时直接跳过该账号，不基于不完整的数据执行取消关注/关注。
@@ -5339,14 +5444,9 @@
     if (spec.targetIsBlue && !blueV) return { ok: false, skipped: true, reason: 'not-blue-v' };
     if (!spec.targetIsBlue && blueV) return { ok: false, skipped: true, reason: 'is-blue-v' };
 
-    let card = findUserCardContainerOnPage(handle);
-    if (!card) {
-      // 列表是虚拟滚动的：滚到底部触发加载，然后再按 handle 重新定位。
-      try { window.scrollBy({ top: Math.max(320, Math.round(window.innerHeight * 0.7)), behavior: 'instant' }); } catch (_) {}
-      await wait(700);
-      if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
-      card = findUserCardContainerOnPage(handle);
-    }
+    setFollowAutomationStatusNotice(`正在定位 @${handle}…`, 12000);
+    let card = await revealRelationCard(flow, handle);
+    if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
     if (!card) return { ok: false, reason: 'card-not-found' };
     // 卡片上的蓝 V 标识与资料接口结果冲突时跳过，避免误操作。
     const cardBlueV = userCardHasBlueVerification(card);
@@ -5357,7 +5457,39 @@
       return { ok: false, skipped: true, reason: '卡片显示为蓝 V，已跳过' };
     }
 
-    highlightRelationCard(handle);
+    // 滚动/高亮之前先按卡片按钮状态判断：已关注（或已取关）的账号直接跳过，
+    // 不再移动紫色高亮，也不会重复点击。
+    const oppositeWant = spec.want === 'follow' ? 'unfollow' : 'follow';
+    const oppositeButton = relationCardButtonStateAny(card, oppositeWant);
+    const wantButtonAny = relationCardButtonStateAny(card, spec.want);
+    if (spec.want === 'follow') {
+      if (oppositeButton || followButtonIsAlreadyHandled(followButtonForUserCard(card))) {
+        return { ok: false, skipped: true, reason: '已经关注，已跳过' };
+      }
+    } else if (oppositeButton && !wantButtonAny) {
+      return { ok: false, skipped: true, reason: '已经取关，已跳过' };
+    }
+    if (!wantButtonAny) return { ok: false, skipped: true, reason: 'button-missing' };
+
+    // 滚动到页面中间，确保卡片按钮在可视范围内再读取状态，避免把未渲染/不可见的按钮误判为已完成。
+    try { card.scrollIntoView?.({ block: 'center', behavior: 'instant' }); } catch (_) {}
+    await wait(260);
+    if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
+    card = findUserCardContainerOnPage(handle) || card;
+    if (!relationCardButton(card, spec.want)) return { ok: false, skipped: true, reason: 'button-missing' };
+
+    // 目标按钮在 DOM 中但不在可视区域时，先滚动到按钮位置再高亮。
+    const targetButton = relationCardButton(card, spec.want);
+    if (targetButton && !isVisible(targetButton)) {
+      try { targetButton.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+      await wait(220);
+      card = findUserCardContainerOnPage(handle) || card;
+    }
+    // 用紫色边框选中目标，等待一帧后点击，整个过程在页面上可见。
+    highlightRelationCard(handle, { container: card, smooth: true });
+    await wait(560);
+    if (!relationFeatureActive(flow.feature)) return { ok: false, cancelled: true };
+    card = findUserCardContainerOnPage(handle) || card;
     setFollowAutomationStatusNotice(`正在${spec.verb} @${handle}…`, 12000);
     const result = await clickRelationAction(flow, handle, card, spec.want);
     if (result.cancelled) return { ok: false, cancelled: true };
@@ -5373,33 +5505,62 @@
 
   async function prepareRelationQueue(flow) {
     const spec = RELATION_SPECS[flow.feature];
-    const fetched = await fetchRelationAccounts(flow, spec.listPath === 'following' ? 'following' : 'followers');
-    if (!fetched.ok) {
+    const ownHandle = relationOwnHandle(flow);
+    if (!ownHandle) {
       flow.phase = 'error';
-      flow.lastError = fetched.error || '获取账号列表失败，请稍后重试。';
+      flow.lastError = '无法识别当前登录的 X 账号，请刷新页面后重试';
       flow.nextAllowedAt = Date.now() + 15000;
       saveRelationFlow(flow);
       setFollowAutomationStatusNotice(`${spec.label}：${flow.lastError}`, 6000);
       return false;
     }
+    flow.ownHandle = ownHandle;
+    const limit = relationRunLimit();
     const ownHandles = ownHandleSet();
+    const seen = new Set();
     const queue = [];
-    for (const account of fetched.accounts) {
-      const handle = validHandle(account.handle);
-      if (!handle || ownHandles.has(handle)) continue;
-      const blueV = isBlueVCandidate(account);
-      if (spec.targetIsBlue && !blueV) continue;
-      if (!spec.targetIsBlue && blueV) {
-        flow.verifiedAt[handle] = Date.now();
-        continue;
+    let cursor = '';
+    let pages = 0;
+    let scanned = 0;
+    let exhausted = false;
+    // 逐页拉取，凑够本次上限就停，避免只取前 1 页导致大量非蓝 V 被漏掉。
+    while (pages < RELATION_MAX_FETCH_PAGES && queue.length < limit) {
+      const page = await fetchRelationPage(spec.fetchKind || (spec.listPath === 'following' ? 'following' : 'followers'), ownHandle, cursor);
+      if (!page) {
+        if (!pages) {
+          flow.phase = 'error';
+          flow.lastError = '获取账号列表失败，请稍后重试';
+          flow.nextAllowedAt = Date.now() + 15000;
+          saveRelationFlow(flow);
+          setFollowAutomationStatusNotice(`${spec.label}：${flow.lastError}`, 6000);
+          return false;
+        }
+        break;
       }
-      queue.push({ handle, blueV });
+      pages += 1;
+      for (const account of page.users) {
+        const handle = validHandle(account?.handle);
+        if (!handle || seen.has(handle) || ownHandles.has(handle)) continue;
+        seen.add(handle);
+        scanned += 1;
+        const blueV = isBlueVCandidate(account);
+        if (spec.targetIsBlue && !blueV) continue;
+        if (!spec.targetIsBlue && blueV) {
+          flow.verifiedAt[handle] = Date.now();
+          continue;
+        }
+        queue.push({ handle, blueV });
+        if (queue.length >= limit) break;
+      }
+      if (!page.cursor || page.cursor === cursor) { exhausted = true; break; }
+      cursor = page.cursor;
     }
-    flow.queue = queue.slice(0, RELATION_MAX_ITEMS);
+    flow.queue = queue.slice(0, limit);
+    flow.limitReached = flow.queue.length >= limit && !exhausted;
     flow.phase = flow.queue.length ? 'queued' : 'empty';
     flow.nextAllowedAt = 0;
     saveRelationFlow(flow);
-    bridgeSend('XEE_LOG', { line: `${spec.label}：从 ${fetched.accounts.length} 个账号中筛选出 ${flow.queue.length} 个待处理账号。` });
+    bridgeSend('XEE_LOG', { line: `${spec.label}：扫描 ${scanned} 个账号，筛选出 ${flow.queue.length} 个待处理账号（本次上限 ${limit}）` });
     if (!flow.queue.length) setFollowAutomationStatusNotice(`${spec.label}：${spec.empty}`, 8000);
     return flow.queue.length > 0;
   }
@@ -5436,7 +5597,7 @@
         const target = relationListUrl(flow);
         if (!target) {
           flow.phase = 'error';
-          flow.lastError = '无法识别当前登录的 X 账号，请刷新页面后重试。';
+          flow.lastError = '无法识别当前登录的 X 账号，请刷新页面后重试';
           saveRelationFlow(flow);
           return;
         }
@@ -5449,7 +5610,9 @@
       const listReadyAt = Number(flow.listEnteredAt || 0);
       if (!listReadyAt) {
         // 等待列表页实际渲染出用户卡片后再开始点击，避免整页导航尚未完成就计时。
-        if (!findUserCardContainerOnPage(flow.queue[0].handle) && Date.now() - Number(flow.createdAt || 0) < 800) return;
+        const hasCards = findUserCardContainerOnPage(flow.queue[0].handle)
+          || Boolean(document.querySelector('[data-testid="UserCell"]'));
+        if (!hasCards && Date.now() - Number(flow.createdAt || 0) < 800) return;
         flow.listEnteredAt = Date.now();
         saveRelationFlow(flow);
         return;
@@ -5469,12 +5632,14 @@
         delete flow.attempts[item.handle];
         flow.lastError = '';
         flow.nextAllowedAt = Date.now() + followIntervalDelay();
-        setFollowAutomationStatusNotice(`已${spec.verb} @${item.handle}。`, 6500);
-        bridgeSend('XEE_LOG', { line: `${spec.label}：已${spec.verb} @${item.handle}。` });
+        setFollowAutomationStatusNotice(`已${spec.verb} @${item.handle}`, 6500);
+        bridgeSend('XEE_LOG', { line: `${spec.label}：已${spec.verb} @${item.handle}` });
         await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() }).catch(() => {});
         if (!flow.queue.length) {
           flow.phase = 'done';
-          setFollowAutomationStatusNotice(`${spec.label}已完成，共处理 ${flow.processedCount} 个账号。`, 8000);
+          const limitNote = flow.limitReached ? `（已达本次上限 ${relationRunLimit()}，再次开启可继续处理剩余账号）` : '';
+          setFollowAutomationStatusNotice(`${spec.label}已完成，共处理 ${flow.processedCount} 个账号${limitNote}`, 8000);
+          bridgeSend('XEE_LOG', { line: `${spec.label}已完成，共处理 ${flow.processedCount} 个账号${limitNote}` });
         }
         saveRelationFlow(flow);
         return;
@@ -5483,6 +5648,7 @@
         flow.queue.shift();
         flow.processed = [...flow.processed, { handle: item.handle, ok: false, reason: outcome.reason || '', at: Date.now() }].slice(-RELATION_MAX_ITEMS);
         delete flow.attempts[item.handle];
+        if (outcome.reason) bridgeSend('XEE_LOG', { line: `${spec.label}跳过 @${item.handle}：${outcome.reason}` });
         flow.nextAllowedAt = Date.now() + jitterDelay(350);
         saveRelationFlow(flow);
         return;
@@ -5511,14 +5677,17 @@
     const spec = RELATION_SPECS[flow.feature] || RELATION_SPECS.unfollowNonBlueV;
     if (flow.phase === 'loading') return `${spec.label}：正在获取账号列表并筛选…`;
     if (flow.phase === 'empty') return `${spec.label}：${spec.empty}`;
-    if (flow.phase === 'error') return `${spec.label}：${flow.lastError || '出错了，请稍后重试。'}`;
-    if (flow.phase === 'done') return `${spec.label}已完成，共处理 ${Number(flow.processedCount) || 0} 个账号。`;
+    if (flow.phase === 'error') return `${spec.label}：${flow.lastError || '出错了，请稍后重试'}`;
+    if (flow.phase === 'done') {
+      const limitNote = flow.limitReached ? ` · 已达本次上限 ${relationRunLimit()}，再次开启可继续` : '';
+      return `${spec.label}已完成，共处理 ${Number(flow.processedCount) || 0} 个账号${limitNote}`;
+    }
     const remaining = Array.isArray(flow.queue) ? flow.queue.length : 0;
     const cooldown = followCooldownRemainingMs();
     const cooldownText = cooldown > 0 ? ` · 冷却约 ${Math.ceil(cooldown / 1000)} 秒` : '';
     const waiting = Number(flow.nextAllowedAt || 0) > Date.now()
       ? ` · 等待 ${Math.ceil((Number(flow.nextAllowedAt) - Date.now()) / 1000)} 秒` : '';
-    return `${spec.label}：剩余 ${remaining} 个账号${cooldownText}${waiting}。`;
+    return `${spec.label}：剩余 ${remaining} 个账号${cooldownText}${waiting}`;
   }
 
   async function processVisibleFollowMatches() {
@@ -5560,18 +5729,18 @@
       const followResult = await clickFollowButton(result);
       if (followResult.skipped === 'unverified') {
         logFollowSkip(result.handle, '未检测到蓝 V');
-        setFollowAutomationStatusNotice(`未检测到蓝 V，已跳过 @${result.handle}。`, 5000);
+        setFollowAutomationStatusNotice(`未检测到蓝 V，已跳过 @${result.handle}`, 5000);
         continue;
       }
       if (!followResult.confirmed && pageAutomation.autoFollowFull) return false;
       if (!followResult.confirmed) {
         if (followCooldownRemainingMs() > 0) {
           nextVisibleFollowAt = Math.max(nextVisibleFollowAt, followCooldownUntil);
-          setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停。', 5000);
+          setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停', 5000);
           return true;
         }
         visibleFollowRetryAt.set(key, Date.now() + 3000);
-        setFollowAutomationStatusNotice(`暂未确认对 @${result.handle} 的操作，将稍后重试。`, 5000);
+        setFollowAutomationStatusNotice(`暂未确认对 @${result.handle} 的操作，将稍后重试`, 5000);
         return true;
       }
       visibleFollowProcessed.add(key);
@@ -5579,14 +5748,14 @@
       if (followResult.clicked) {
         nextVisibleFollowAt = Date.now() + followIntervalDelay();
         const confirmedAction = followResult.action || action;
-        setFollowAutomationStatusNotice(`已${confirmedAction}蓝 V 用户 @${result.handle}。`, 6500);
-        bridgeSend('XEE_LOG', { line: `已确认${confirmedAction}可见蓝 V 用户 @${result.handle}（${profile.followers} 粉丝 / ${profile.following} 关注）。` });
+        setFollowAutomationStatusNotice(`已${confirmedAction}蓝 V 用户 @${result.handle}`, 6500);
+        bridgeSend('XEE_LOG', { line: `已确认${confirmedAction}可见蓝 V 用户 @${result.handle}（${profile.followers} 粉丝 / ${profile.following} 关注）` });
         await recordConfirmedFollow(result.handle).catch((error) => {
           bridgeSend('XEE_LOG', { line: `已确认${confirmedAction} @${result.handle}，但今日关注统计更新失败：${error.message || String(error)}` });
         });
         await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() });
       } else {
-        bridgeSend('XEE_LOG', { line: `用户 @${result.handle} 已处于关注状态，未重复操作。` });
+        bridgeSend('XEE_LOG', { line: `用户 @${result.handle} 已处于关注状态，未重复操作` });
       }
       return true;
     }
@@ -5652,18 +5821,18 @@
   }
 
   async function runActivePost() {
-    if (automationRunning) { showToast('正在处理其他帖子，请稍候。', 'info'); return; }
+    if (automationRunning) { showToast('正在处理其他帖子，请稍候', 'info'); return; }
     automationRunning = true;
     try {
       const active = document.activeElement?.closest?.('article[data-testid="tweet"], article');
       const article = active && isVisible(active) ? active : topLevelArticles().find(isVisible);
-      if (!article) { showToast('当前页面没有可操作的帖子。', 'error'); return; }
+      if (!article) { showToast('当前页面没有可操作的帖子', 'error'); return; }
       const id = getTweetId(article);
-      if (!id) { showToast('无法识别当前帖子。', 'error'); return; }
-      if (isOwnPost(article)) { showToast('已跳过自己的帖子。', 'info'); return; }
+      if (!id) { showToast('无法识别当前帖子', 'error'); return; }
+      if (isOwnPost(article)) { showToast('已跳过自己的帖子', 'info'); return; }
       try {
         const drafted = await runActivePostDraft(article, id);
-        showToast(drafted ? '已处理当前帖子；回复只写入草稿，不会自动发送。' : '当前帖子已跳过或未生成草稿。', drafted ? 'success' : 'info');
+        showToast(drafted ? '已处理当前帖子；回复只写入草稿，不会自动发送' : '当前帖子已跳过或未生成草稿', drafted ? 'success' : 'info');
       } catch (e) { showToast(e.message || '处理失败', 'error'); }
     } finally {
       automationRunning = false;

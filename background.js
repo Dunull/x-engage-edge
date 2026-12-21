@@ -46,6 +46,7 @@ const DEFAULT_SETTINGS = {
   followIntervalMs: 250,
   followMaxFollowers: 5000,
   followMinRatioPercent: 80,
+  unfollowMaxPerRun: 50,
   ownHandles: '',
   blockedUserIds: '',
   autoFollow: false,
@@ -120,7 +121,7 @@ function isSupportedXPageUrl(value) {
 function requirePageAutomationTab(sender) {
   if (!sender?.tab || !Number.isInteger(sender.tab.id) || sender.frameId !== 0
     || !isSupportedXPageUrl(sender.tab.url || sender.url)) {
-    throw new Error('本页自动化按钮只允许从 X 主页面操作。');
+    throw new Error('本页自动化按钮只允许从 X 主页面操作');
   }
   return sender.tab.id;
 }
@@ -135,8 +136,8 @@ async function handlePageAutomationRequest(message, sender) {
   const tabId = requirePageAutomationTab(sender);
   const action = String(message?.action || 'get');
   const feature = String(message?.feature || '');
-  if (!['get', 'toggle'].includes(action)) throw new Error('无效的本页自动化操作。');
-  if (action === 'toggle' && !PAGE_AUTOMATION_FEATURES.has(feature)) throw new Error('无效的本页自动化功能。');
+  if (!['get', 'toggle'].includes(action)) throw new Error('无效的本页自动化操作');
+  if (action === 'toggle' && !PAGE_AUTOMATION_FEATURES.has(feature)) throw new Error('无效的本页自动化功能');
 
   return queuePageAutomationTask(async () => {
     const stored = await ext.storage.session.get([PAGE_AUTOMATION_STORAGE_KEY]);
@@ -216,7 +217,7 @@ async function startFollowCooldown(reason = '') {
   const { followCooldownUntil: existing = 0 } = await ext.storage.local.get(['followCooldownUntil']);
   const until = Math.max(Number(existing) || 0, now + 120000);
   await ext.storage.local.set({ followCooldownUntil: until });
-  await appendLog(`检测到关注限流，暂停自动关注 2 分钟${reason ? `（${String(reason).slice(0, 120)}）` : ''}。`);
+  await appendLog(`检测到关注限流，暂停自动关注 2 分钟${reason ? `（${String(reason).slice(0, 120)}）` : ''}`);
   return until;
 }
 
@@ -256,10 +257,10 @@ function validTweetId(tweetId) {
 
 async function bumpDaily(kind, tweetId, targetId = '') {
   if (kind === 'follow') {
-    if (!/^[A-Za-z0-9_]{1,15}$/.test(String(targetId || ''))) throw new Error('无效的关注用户。');
+    if (!/^[A-Za-z0-9_]{1,15}$/.test(String(targetId || ''))) throw new Error('无效的关注用户');
   } else {
-    if (!['reply', 'draft', 'like'].includes(kind)) throw new Error('无效的每日计数类型。');
-    if (!validTweetId(tweetId)) throw new Error('无效的帖子 ID。');
+    if (!['reply', 'draft', 'like'].includes(kind)) throw new Error('无效的每日计数类型');
+    if (!validTweetId(tweetId)) throw new Error('无效的帖子 ID');
   }
   return queueDailyMutation(async () => {
     const { daily } = await ext.storage.local.get(['daily']);
@@ -310,17 +311,17 @@ async function isDone(tweetId, kind = 'done') {
 }
 
 async function enforceAiRateLimit(sender) {
-  if (!sender?.tab || sender.frameId !== 0) throw new Error('AI 请求只允许来自 X 主页面。');
+  if (!sender?.tab || sender.frameId !== 0) throw new Error('AI 请求只允许来自 X 主页面');
   let origin = '';
   try { origin = new URL(sender.tab.url || sender.url || '').origin; } catch (_) {}
   if (!['https://x.com', 'https://www.x.com', 'https://pro.x.com'].includes(origin)) {
-    throw new Error('AI 请求只允许来自 X 主页面。');
+    throw new Error('AI 请求只允许来自 X 主页面');
   }
   const now = Date.now();
   const { aiRateLimits = {} } = await ext.storage.local.get(['aiRateLimits']);
   const key = String(sender.tab.id);
   const times = (Array.isArray(aiRateLimits[key]) ? aiRateLimits[key] : []).filter((time) => now - time < 60000);
-  if (times.length >= 5) throw new Error('AI 请求过于频繁，请稍等一分钟后再试。');
+  if (times.length >= 5) throw new Error('AI 请求过于频繁，请稍等一分钟后再试');
   times.push(now);
   const next = {};
   for (const [tabId, values] of Object.entries(aiRateLimits)) {
@@ -347,7 +348,7 @@ async function fetchText(url, options, timeoutMs = 30000) {
 
 async function askGemini(settings, system, user) {
   const key = cleanKey(settings.aiApiKey);
-  if (!key) throw new Error('Gemini 需要在设置中填写 API Key。');
+  if (!key) throw new Error('Gemini 需要在设置中填写 API Key');
   let model = String(settings.aiModel || 'gemini-3.5-flash-lite').replace(/^models\//, '');
   if (!model || model === 'openai') model = 'gemini-3.5-flash-lite';
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
@@ -378,7 +379,7 @@ async function askGemini(settings, system, user) {
 
 async function askOpenAICompat(settings, system, user) {
   const base = String(settings.aiBaseUrl || '').replace(/\/+$/, '');
-  if (!base) throw new Error('AI Base URL 为空。');
+  if (!base) throw new Error('AI Base URL 为空');
   const headers = { 'content-type': 'application/json' };
   const key = cleanKey(settings.aiApiKey);
   if (key) headers.authorization = `Bearer ${key}`;
@@ -460,7 +461,7 @@ async function askPollinations(settings, system, user) {
   const response = await fetchText(endpoint, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(requestBody),
   }, 30000);
-  if (response.status === 402 || response.status === 429) throw new Error('Pollinations 限流，请稍后再试。');
+  if (response.status === 402 || response.status === 429) throw new Error('Pollinations 限流，请稍后再试');
   if (response.status >= 300) throw new Error(`Pollinations HTTP ${response.status}: ${response.text.slice(0, 160)}`);
   const json = JSON.parse(response.text);
   return json?.choices?.[0]?.message?.content || '';
@@ -487,7 +488,7 @@ async function runAiPrompt(settings, system, user) {
       throw error;
     }
   };
-  if (provider === 'x-grok') throw new Error('Grok 生成需要在 X 页面内完成，请使用时间线上的 AI 按钮。');
+  if (provider === 'x-grok') throw new Error('Grok 生成需要在 X 页面内完成，请使用时间线上的 AI 按钮');
   if (provider === 'ollama') return call('Ollama', () => askOllama(settings, system, user));
   if (provider === 'gemini') return call('Gemini', () => askGemini(settings, system, user));
   if (provider === 'openai') return call('OpenAI 兼容接口', () => askOpenAICompat(settings, system, user));
@@ -505,7 +506,7 @@ async function runAiPrompt(settings, system, user) {
   const text = await call('Pollinations', () => askPollinations(settings, system, user)).catch(() => '');
   if (text) return text;
   if (settings.useTemplateOnFailure) return templateReply();
-  throw new Error('所有 AI 服务商均不可用，请检查设置。');
+  throw new Error('所有 AI 服务商均不可用，请检查设置');
 }
 
 // ---------- FxTwitter profile helpers (public API; no API key) ----------
@@ -541,7 +542,7 @@ function normalizeFxProfile(user) {
 
 async function fxFetchProfile(handle) {
   const normalized = String(handle || '').replace(/^@/, '');
-  if (!FX_HANDLE_RE.test(normalized)) throw new Error('无效的 X 用户名。');
+  if (!FX_HANDLE_RE.test(normalized)) throw new Error('无效的 X 用户名');
   const url = `${FX_API_BASE}/2/profile/${encodeURIComponent(normalized)}`;
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -577,8 +578,8 @@ async function fxFetchProfile(handle) {
 
 async function fxFetchRelationList(handle, relation, count = 100, cursor = '') {
   const normalized = String(handle || '').replace(/^@/, '');
-  if (!FX_HANDLE_RE.test(normalized)) throw new Error('无效的 X 用户名。');
-  if (!['followers', 'following'].includes(relation)) throw new Error('无效的关系列表类型。');
+  if (!FX_HANDLE_RE.test(normalized)) throw new Error('无效的 X 用户名');
+  if (!['followers', 'following'].includes(relation)) throw new Error('无效的关系列表类型');
   const pageCount = Math.max(1, Math.min(100, Number(count) || 100));
   const cursorParam = cursor ? `&cursor=${encodeURIComponent(String(cursor).slice(0, 400))}` : '';
   const url = `${FX_API_BASE}/2/profile/${encodeURIComponent(normalized)}/${relation}?count=${pageCount}${cursorParam}`;
@@ -686,18 +687,18 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true, followCooldownUntil });
       } else if (message.type === 'XEE_FX_PROFILE') {
         const profile = await fxFetchProfile(message.handle);
-        sendResponse(profile ? { ok: true, profile } : { ok: false, error: '未能获取该账号资料。' });
+        sendResponse(profile ? { ok: true, profile } : { ok: false, error: '未能获取该账号资料' });
       } else if (message.type === 'XEE_FX_FOLLOWERS') {
         const result = await fxFetchFollowers(message.handle, message.count, message.cursor || '');
-        sendResponse(result ? { ok: true, users: result.users, cursor: result.cursor } : { ok: false, error: '未能获取关注者列表。' });
+        sendResponse(result ? { ok: true, users: result.users, cursor: result.cursor } : { ok: false, error: '未能获取关注者列表' });
       } else if (message.type === 'XEE_FX_FOLLOWING') {
         const result = await fxFetchFollowing(message.handle, message.count, message.cursor || '');
-        sendResponse(result ? { ok: true, users: result.users, cursor: result.cursor } : { ok: false, error: '未能获取关注中列表。' });
+        sendResponse(result ? { ok: true, users: result.users, cursor: result.cursor } : { ok: false, error: '未能获取关注中列表' });
       } else if (message.type === 'XEE_AI_GENERATE') {
         await enforceAiRateLimit(sender);
         const current = await getSettings();
         const { sys, usr } = message.payload || {};
-        if (!sys || !usr || String(usr).length > 12000) throw new Error('AI 提示内容为空或过长。');
+        if (!sys || !usr || String(usr).length > 12000) throw new Error('AI 提示内容为空或过长');
         const systemPrompt = String(sys).slice(0, 4000);
         const userPrompt = String(usr);
         await recordLastAiRequest({
@@ -710,7 +711,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true, text });
       } else if (message.type === 'XEE_TEST_AI') {
         const current = await getSettings();
-        const systemPrompt = '你是社交平台上的普通网友，只输出一条自然简短的测试回复。';
+        const systemPrompt = '你是社交平台上的普通网友，只输出一条自然简短的测试回复';
         const userPrompt = '测试帖子：今天天气不错';
         await recordLastAiRequest({
           provider: current.aiProvider,
@@ -745,7 +746,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await queueDailyMutation(() => ext.storage.local.set({ daily: createDailyRecord() }));
         sendResponse({ ok: true });
       } else {
-        sendResponse({ ok: false, error: '未知请求类型。' });
+        sendResponse({ ok: false, error: '未知请求类型' });
       }
     } catch (error) {
       sendResponse({ ok: false, error: error.message || String(error) });
