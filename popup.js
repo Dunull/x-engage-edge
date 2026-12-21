@@ -39,6 +39,8 @@ const DEFAULTS = {
   humanIdleMinMs: 300000,
   humanIdleMaxMs: 600000,
   followIntervalMs: 250,
+  followCooldownMinMs: 120000,
+  followCooldownMaxMs: 120000,
   followMaxFollowers: 5000,
   followMinRatioPercent: 80,
   unfollowMaxPerRun: 50,
@@ -109,7 +111,7 @@ function renderFollowCooldown() {
   if (overview) {
     overview.textContent = remainingMs ? formatted : '无';
     overview.dataset.state = remainingMs ? 'active' : 'inactive';
-    overview.title = remainingMs ? 'X 关注限流后暂停自动关注 2 分钟' : '当前没有关注冷却';
+    overview.title = remainingMs ? 'X 关注限流后暂停自动关注中（冷却时长可在自动化设置中调整）' : '当前没有关注冷却';
   }
   const panel = $('follow-cooldown');
   if (panel) {
@@ -300,6 +302,8 @@ function fillForm() {
   setValue('follow-min-ratio', settings.followMinRatioPercent);
   setValue('unfollow-max-per-run', settings.unfollowMaxPerRun);
   setDurationValue('follow-interval', settings.followIntervalMs, 1000);
+  setDurationValue('follow-cooldown-min', settings.followCooldownMinMs, 1000);
+  setDurationValue('follow-cooldown-max', settings.followCooldownMaxMs, 1000);
   setValue('leaderboard-enabled', settings.leaderboardEnabled);
   setValue('leaderboard-count', settings.leaderboardCount);
   setValue('theme-mode', settings.themeMode || 'system');
@@ -548,6 +552,8 @@ function buildAutomationPatch() {
     followMinRatioPercent: Math.max(0, Math.min(1000, Math.round(number('follow-min-ratio', 80)))),
     unfollowMaxPerRun: Math.max(1, Math.min(5000, Math.round(number('unfollow-max-per-run', 50)))),
     followIntervalMs: Math.max(10, Math.min(3600000, seconds('follow-interval', 250))),
+    followCooldownMinMs: Math.max(1000, Math.min(3600000, seconds('follow-cooldown-min', 120000))),
+    followCooldownMaxMs: Math.max(1000, Math.min(3600000, seconds('follow-cooldown-max', 120000))),
   };
 }
 
@@ -666,7 +672,7 @@ function onSettingChanged(id, group, immediate) {
 
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat', 'follow-post-language'],
-  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'daily-reply-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-min-ratio', 'follow-interval', 'unfollow-max-per-run'],
+  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'daily-reply-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-min-ratio', 'follow-interval', 'follow-cooldown-min', 'follow-cooldown-max', 'unfollow-max-per-run'],
   display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'badge-style'],
 };
 

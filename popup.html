@@ -177,6 +177,14 @@
         </div>
         <p class="field-hint">仅关注个人蓝 V，并过滤明显刷粉或广告简介</p>
         <label class="field"><span>关注间隔（秒）</span><small>每次操作后等待，按 ±20% 抖动</small><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="0.25"></label>
+        <div class="sub-section">
+          <span class="section-subtitle">关注冷却时间（触发限流后暂停，随机范围）</span>
+          <div class="field-grid">
+            <label class="field"><span>最短（秒）</span><input id="follow-cooldown-min" type="number" min="1" max="3600" step="any" placeholder="120"></label>
+            <label class="field"><span>最长（秒）</span><input id="follow-cooldown-max" type="number" min="1" max="3600" step="any" placeholder="120"></label>
+          </div>
+          <p class="field-hint">每次触发限流从该范围随机选一个时长</p>
+        </div>
         <div class="follow-cooldown" id="follow-cooldown" role="status" aria-live="polite" hidden>未触发关注冷却</div>
       </div>
       <div class="test-result" id="automation-feedback" hidden></div>
@@ -191,12 +199,12 @@
       </div>
       <div class="settings-card">
         <span class="card-title">本页热度榜</span>
-        <div class="control-row"><div><strong>显示本页热度榜</strong><small>按已加载帖子的浏览速度排名，可拖动和收起</small></div><label class="switch"><input id="leaderboard-enabled" type="checkbox" aria-label="显示本页热度榜"><span></span></label></div>
+        <div class="control-row"><div><strong>显示本页热度榜</strong><small>按已加载帖子的最近一小时浏览速度排名，可拖动和收起</small></div><label class="switch"><input id="leaderboard-enabled" type="checkbox" aria-label="显示本页热度榜"><span></span></label></div>
         <label class="field"><span>显示条数</span><select id="leaderboard-count"><option value="5">5</option><option value="10">10</option><option value="20">20</option></select></label>
       </div>
       <div class="settings-card">
         <span class="card-title">热度徽章</span>
-        <p class="field-hint">按每小时浏览速度显示热度等级；浏览量缺失时显示「热度待获取」</p>
+        <p class="field-hint">按最近一小时浏览速度显示热度等级；浏览量缺失时显示「热度待获取」</p>
         <div class="field-grid">
           <label class="field"><span>低速阈值（浏览/小时）</span><input id="low-velocity-threshold" type="number" min="0" step="1"></label>
           <label class="field"><span>上升阈值（浏览/小时）</span><input id="trending-threshold" type="number" min="1" step="100"></label>
