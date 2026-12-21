@@ -31,7 +31,7 @@
       <section class="settings-card overview-automation-card" aria-label="全自动操作">
         <span class="card-title">全自动操作</span>
         <div class="control-row">
-          <div><strong>全自动关注</strong><small>自动搜索匹配用户；仅关注或回关带蓝 V 的账号。启用时暂停基础自动关注，仅在当前标签页运行。</small></div>
+          <div><strong>全自动关注</strong><small>随机裂变浏览蓝 V 账号的关注者列表；X 已限制关注者列表继续加载，因此按条件随机切换蓝 V 账号。仅关注符合条件的个人蓝 V。启用时暂停基础自动关注，仅在当前标签页运行。</small></div>
           <button class="button button-secondary page-automation-toggle" id="auto-follow-full" type="button" aria-label="当前标签页全自动关注" aria-pressed="false" disabled>启用</button>
         </div>
         <div class="control-row">
@@ -150,13 +150,17 @@
         </div>
       </div>
       <div class="settings-card">
-        <div class="control-row"><div><strong>自动关注</strong><small>只关注当前已显示且匹配的蓝 V 用户；不自动搜索或滚动页面</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
-        <label class="field"><span>关注用户名包含字符</span><input id="follow-target" type="text" placeholder="例如：开源，AI 产品；San Jose"><small>使用英文或中文逗号、分号分隔；匹配用户显示名称或简介中包含的字符。开启前至少填写一个字符。</small><small class="field-warning" id="follow-target-warning" hidden>请先填写至少一个关注匹配字符。</small></label>
+        <div class="control-row"><div><strong>自动关注</strong><small>只处理当前已显示的用户卡片：蓝 V、粉丝数低于上限、关注数达到粉丝数比例；不自动跳转页面</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
+        <div class="field-grid">
+          <label class="field"><span>粉丝数低于</span><input id="follow-max-followers" type="number" min="1" max="1000000" step="1" placeholder="5000"></label>
+          <label class="field"><span>关注数/粉丝数 至少（%）</span><input id="follow-min-ratio" type="number" min="0" max="1000" step="1" placeholder="80"></label>
+        </div>
+        <small>默认只关注粉丝数 < 5000、关注数 ≥ 粉丝数 80% 的个人蓝 V 账号；关注数相对粉丝越多，越可能回关。简介含回关/互关关键词（フォロバ、相互、互关、follow back、f4f 等）的账号会优先处理。</small>
         <label class="field"><span>关注间隔（秒）</span><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="0.25"><small>每次关注后等待此间隔；实际延迟会自动按 ±20% 抖动。</small></label>
         <div class="follow-cooldown" id="follow-cooldown" role="status" aria-live="polite" hidden>未触发关注冷却。</div>
       </div>
       <div class="test-result" id="automation-feedback" hidden></div>
-      <p class="safety-note">所有设置会自动保存。自动点赞、自动生成草稿、自动关注（仅当前可见且匹配的蓝 V 用户）、全自动关注和全自动回复默认关闭。手动 AI 按钮与自动草稿只填入草稿；开启「全自动回复」后会自动发送生成的回复。</p>
+      <p class="safety-note">所有设置会自动保存。自动点赞、自动生成草稿、自动关注（仅当前可见且符合条件的蓝 V 用户）、全自动关注和全自动回复默认关闭。手动 AI 按钮与自动草稿只填入草稿；开启「全自动回复」后会自动发送生成的回复。</p>
     </section>
 
     <section class="tab-panel" id="tab-badges">

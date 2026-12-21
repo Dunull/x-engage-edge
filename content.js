@@ -44,9 +44,10 @@
     humanIdleMinMs: 300000,
     humanIdleMaxMs: 600000,
     followIntervalMs: 250,
+    followMaxFollowers: 5000,
+    followMinRatioPercent: 80,
     ownHandles: '',
     blockedUserIds: '',
-    followTarget: '',
     autoFollow: false,
     leaderboardEnabled: true,
     leaderboardCount: 10,
@@ -95,7 +96,7 @@
   let automationStatusEl = null;
   let followAutomationStatusNotice = '';
   let followAutomationStatusNoticeUntil = 0;
-  const unverifiedFollowSkipLogged = new Set();
+  const followSkipLogged = new Set();
   const recentCreatedTweetIds = new Map();
 
   function bridgeSend(type, payload = {}) {
@@ -168,6 +169,7 @@
       scheduleRender();
       scheduleLeaderboardRender();
       scheduleComposerAiInjection();
+      refreshComposerAiButtonModes();
       startAutomationLoop();
     } else if (message.type === 'XEE_PAGE_AUTOMATION_SYNC') {
       handlePageAutomationSync(message.status || {});
@@ -176,7 +178,9 @@
       || message.type === 'XEE_DAILY_RESULT'
       || message.type === 'XEE_DONE_RESULT'
       || message.type === 'XEE_SAVE_RESULT'
-      || message.type === 'XEE_FOLLOW_COOLDOWN_RESULT') {
+      || message.type === 'XEE_FOLLOW_COOLDOWN_RESULT'
+      || message.type === 'XEE_FX_PROFILE_RESULT'
+      || message.type === 'XEE_FX_FOLLOWERS_RESULT') {
       const resolve = pendingRequests.get(message.requestId);
       if (message.type === 'XEE_STATUS_RESULT' && message.status) {
         dailyStatus = message.status;
@@ -980,8 +984,13 @@
     for (const attribute of ['id', 'data-testid', 'data-base-ui-tooltip-trigger', 'data-input-modality', 'aria-pressed', 'aria-describedby', 'aria-labelledby']) {
       control.removeAttribute(attribute);
     }
-    control.setAttribute('aria-label', marker === 'ai' ? 'AI 生成回复候选' : `${label} 次浏览`);
-    control.title = marker === 'ai' ? 'AI 生成回复候选' : `${label} 次浏览`;
+    const aiDirectFill = marker === 'ai' && Math.max(1, Math.min(10, Number(settings.aiReplyCount) || 5)) === 1;
+    control.setAttribute('aria-label', marker !== 'ai'
+      ? `${label} 次浏览`
+      : (aiDirectFill ? 'AI 生成并直接填入回复' : 'AI 生成回复候选'));
+    control.title = marker !== 'ai'
+      ? `${label} 次浏览`
+      : (aiDirectFill ? '生成并直接填入 AI 回复' : 'AI 生成回复候选');
     if (asLink) {
       control.dataset.xeeViewsLink = '1';
       control.rel = 'nofollow';
@@ -989,7 +998,7 @@
       control.type = 'button';
       control.dataset.xeeAiButton = '1';
       control.setAttribute('aria-expanded', 'false');
-      control.setAttribute('aria-haspopup', 'dialog');
+      control.setAttribute('aria-haspopup', aiDirectFill ? 'false' : 'dialog');
     }
     control.classList.add(marker === 'ai' ? 'xee-ai-button' : 'xee-views-link');
 
@@ -1217,6 +1226,7 @@
     button.appendChild(label);
     button.__xeeArticle = article;
     button.dataset.xeeTweetId = getTweetId(article);
+    setComposerAiButtonLoading(button, false);
     return button;
   }
 
@@ -1386,6 +1396,7 @@
     button.__xeeEditor = editor;
     button.dataset.xeeTweetId = getTweetId(article);
     button.classList.remove('xee-ai-composer-button--mobile-top');
+    if (!button.classList.contains('xee-ai-composer-button--loading')) setComposerAiButtonLoading(button, false);
 
     if (!submitButton) {
       // Keep the AI entry available in X composer variants whose submit button
@@ -2202,18 +2213,22 @@
     if (followAutomationStatusNotice && Date.now() < followAutomationStatusNoticeUntil) {
       return followAutomationStatusNotice;
     }
-    const targets = configuredFollowTargets();
-    if (!targets.length) return '请先在自动化设置中填写关注匹配字符。';
     const cooldown = followCooldownRemainingMs();
     if (cooldown > 0) return `平台冷却中，约 ${Math.ceil(cooldown / 1000)} 秒后继续。`;
     const flow = readFollowFlow();
-    if (flow?.activeTerm) {
-      return `正在搜索「${flow.activeTerm}」并检查蓝 V 用户 · 已滚动 ${Number(flow.scrollAttempts) || 0} 次。`;
+    if (pageAutomation.autoFollowFull) {
+      const seed = seedFollowersPageHandle() || profilePageHandle();
+      const followedCount = Array.isArray(flow?.followed) ? flow.followed.length : 0;
+      if (seed && flow?.phase === 'seed-page') {
+        return `正在裂变查看 @${seed} 的关注者（${followFilterSummary()}）· 已关注 ${followedCount}。`;
+      }
+      const waitMs = Math.max(0, Number(flow?.nextAllowedAt || 0) - Date.now());
+      if (waitMs > 0) return `等待约 ${Math.ceil(waitMs / 1000)} 秒后继续裂变随机蓝 V 账号。`;
+      return `正在随机裂变蓝 V 账号（${followFilterSummary()}）· 已关注 ${followedCount}。`;
     }
-    if (flow?.complete) return '本轮匹配目标搜索已完成。';
     const waitMs = Math.max(0, nextVisibleFollowAt - Date.now());
     if (waitMs > 0) return `关注间隔中，约 ${Math.ceil(waitMs / 1000)} 秒后继续。`;
-    return '正在扫描匹配用户；仅对蓝 V 账号关注或回关。';
+    return `正在扫描当前用户列表；仅关注${followFilterSummary()}的账号。`;
   }
 
   function fullReplyAutomationStatus(flow) {
@@ -2271,11 +2286,11 @@
     updateAutomationStatus();
   }
 
-  function logUnverifiedFollowSkip(term, handle) {
-    const key = `${term}\u001f${handle}`;
-    if (unverifiedFollowSkipLogged.has(key)) return;
-    unverifiedFollowSkipLogged.add(key);
-    bridgeSend('XEE_LOG', { line: `未检测到用户 @${handle} 的蓝色认证标记，自动关注已跳过。` });
+  function logFollowSkip(handle, reason = '不符合筛选条件') {
+    const key = `${reason}\u001f${handle}`;
+    if (followSkipLogged.has(key)) return;
+    followSkipLogged.add(key);
+    bridgeSend('XEE_LOG', { line: `自动关注跳过 @${handle}：${reason}。` });
   }
 
   function jitterDelay(ms) {
@@ -2526,6 +2541,25 @@
     return insertedEditor;
   }
 
+  // 候选数量为 1 时，点击「AI 回复」直接生成并填入回复框，不打开选择面板。
+  async function runDirectAiReply(article, button) {
+    if (!article || !button) return;
+    if (button.dataset.xeeGenerating === 'true') return;
+    setComposerAiButtonLoading(button, true);
+    try {
+      const candidates = await generateCandidates(article, selectedTemplate(), 1);
+      const candidate = String(candidates?.[0] || '').trim();
+      if (!candidate) throw new Error('没有生成可用的候选回复。');
+      const editor = button.__xeeEditor?.isConnected ? button.__xeeEditor : null;
+      await fillReply(article, candidate, editor);
+      showToast('已生成并填入 AI 回复，请检查后发送。', 'success');
+    } catch (error) {
+      showToast(error?.message || '生成失败，请检查 AI 设置或登录状态。', 'error');
+    } finally {
+      if (button?.isConnected) setComposerAiButtonLoading(button, false);
+    }
+  }
+
   function renderCandidates(panel, article, candidates, preferredEditor = null) {
     const list = panel.querySelector('.xee-ai-results');
     list.replaceChildren();
@@ -2675,10 +2709,37 @@
     button.classList.toggle('xee-ai-composer-button--loading', active);
     const label = button.querySelector('.xee-ai-button-label');
     if (label) label.textContent = active ? '生成中…' : 'AI 回复';
-    button.title = active ? '正在生成 AI 回复，请稍候' : '打开 AI 回复候选面板';
-    button.setAttribute('aria-label', active ? '正在生成 AI 回复' : 'AI 生成回复候选');
+    const directFill = Math.max(1, Math.min(10, Number(settings.aiReplyCount) || 5)) === 1;
+    const title = active
+      ? '正在生成 AI 回复，请稍候'
+      : directFill ? '生成并直接填入 AI 回复' : '打开 AI 回复候选面板';
+    button.title = title;
+    button.setAttribute('aria-label', active ? '正在生成 AI 回复' : (directFill ? 'AI 生成并直接填入回复' : 'AI 生成回复候选'));
+    if (directFill && !active) {
+      button.setAttribute('aria-haspopup', 'false');
+      button.setAttribute('aria-expanded', 'false');
+    } else {
+      button.setAttribute('aria-haspopup', 'dialog');
+    }
     if (active) button.dataset.xeeGenerating = 'true';
     else delete button.dataset.xeeGenerating;
+  }
+
+  function refreshComposerAiButtonModes() {
+    const directFill = Math.max(1, Math.min(10, Number(settings.aiReplyCount) || 5)) === 1;
+    const label = directFill ? '生成并直接填入 AI 回复' : 'AI 生成回复候选';
+    for (const button of document.querySelectorAll('[data-xee-ai-button]')) {
+      if (button.dataset.xeeGenerating === 'true') continue;
+      if (button.classList.contains('xee-ai-composer-button')) {
+        setComposerAiButtonLoading(button, false);
+        continue;
+      }
+      button.title = label;
+      button.setAttribute('aria-label', directFill ? 'AI 生成并直接填入回复' : 'AI 生成回复候选');
+      button.setAttribute('aria-haspopup', directFill ? 'false' : 'dialog');
+      const actionLabel = button.querySelector('[data-xee-action-label]');
+      if (actionLabel) actionLabel.textContent = directFill ? 'AI 填入' : 'AI 回复';
+    }
   }
 
   function composerAiButtonForEditor(editor) {
@@ -3045,7 +3106,12 @@
       showToast('已跳过自己的帖子，不生成回复。', 'info');
       return;
     }
-    if (article) openAiPanel(article, button);
+    if (!article) return;
+    if (Math.max(1, Math.min(10, Number(settings.aiReplyCount) || 5)) === 1) {
+      void runDirectAiReply(article, button);
+      return;
+    }
+    openAiPanel(article, button);
   }, true);
 
   document.addEventListener('keydown', (event) => {
@@ -4140,22 +4206,141 @@
     return false;
   }
 
-  const FOLLOW_FLOW_STORAGE_KEY = 'xee-auto-follow-flow-v2';
-  const FOLLOW_SEARCH_TIMEOUT_MS = 90000;
-  const FOLLOW_SEARCH_SCROLLS = 24;
+  const FOLLOW_FLOW_STORAGE_KEY = 'xee-auto-follow-flow-v3';
+  const FOLLOW_PROFILE_CACHE_KEY = 'xee-auto-follow-profile-cache-v1';
+  const FOLLOW_PROFILE_CACHE_TTL_MS = 15 * 60 * 1000;
+  const FOLLOW_MAX_PROCESSED = 2000;
+  const FOLLOW_MAX_SEEDS = 80;
+  const FOLLOW_MAX_EXPANSION_PER_SEED = 40;
+  const FOLLOW_FOLLOWER_PAGE_SIZE = 100;
+  const FOLLOW_IDLE_RETRY_MS = 45000;
+  // 参考用户提供的 scan_bluev.py：简介含回关/互关关键词的账号优先，
+  // 刷粉/广告类简介直接跳过；筛选条件为 蓝 V、粉丝 < 5000、
+  // 关注数 ≥ 粉丝数的 80%。
+  const FOLLOW_MUTUAL_BIO_RE = /フォロバ|ブルバ|相互|互关|互關|回关|回關|follow\s*back|followback|f4f|follow4follow|folback/i;
+  const FOLLOW_SPAM_BIO_RE = /onlyfans|cash\s*app|telegram\s*[:：]|whatsapp\s*[:：]|wechat\s*[:：]|刷粉|买粉|買粉|代刷|免费领|免費領|点击领取|點擊領取|投资理财|投資理財|加密币|加密幣|博彩/i;
 
-  function normalizeFollowText(value) {
-    return String(value || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+  function followFilters() {
+    const maxRaw = Number(settings.followMaxFollowers);
+    const maxFollowers = Number.isFinite(maxRaw) && maxRaw >= 1
+      ? Math.min(1000000, Math.floor(maxRaw)) : 5000;
+    const ratioRaw = Number(settings.followMinRatioPercent);
+    const minRatioPercent = Number.isFinite(ratioRaw) && ratioRaw >= 0
+      ? Math.min(1000, ratioRaw) : 80;
+    return { maxFollowers, minRatioPercent, minRatio: minRatioPercent / 100 };
   }
 
-  function configuredFollowTargets() {
-    // Normalize Chinese full-width punctuation first so ， and ； act like , and ;.
-    return Array.from(new Set(String(settings.followTarget || '').normalize('NFKC').split(/[,;\n]+/u)
-      .map((value) => normalizeFollowText(value))
-      .filter(Boolean)));
+  function followFilterSummary() {
+    const { maxFollowers, minRatioPercent } = followFilters();
+    return `蓝 V、粉丝 < ${maxFollowers}、关注数 ≥ 粉丝的 ${minRatioPercent}%`;
   }
 
-  function followTargetSignature(targets) { return targets.join('\u001f'); }
+  function validHandle(value) {
+    const handle = String(value || '').replace(/^@/, '').trim().toLowerCase();
+    return /^[a-z0-9_]{1,15}$/.test(handle) ? handle : '';
+  }
+
+  function evaluateFollowCandidate(profile) {
+    if (!profile || !profile.handle) return { ok: false, reason: 'profile-unavailable' };
+    if (!profile.verified) return { ok: false, reason: 'not-blue-v', log: '未检测到蓝 V' };
+    if (/organization|government/i.test(String(profile.verifiedType || ''))) {
+      return { ok: false, reason: 'not-verified-individual', log: '不是个人蓝 V' };
+    }
+    if (profile.protected) return { ok: false, reason: 'protected', log: '受保护账号无法自动关注' };
+    const filters = followFilters();
+    const followers = Number(profile.followers);
+    const following = Number(profile.following);
+    if (!Number.isFinite(followers) || !Number.isFinite(following) || followers < 1) {
+      return { ok: false, reason: 'no-follower-data', log: '缺少粉丝数据' };
+    }
+    if (followers >= filters.maxFollowers) {
+      return { ok: false, reason: 'followers-too-many', log: `粉丝数 ${followers} 不少于 ${filters.maxFollowers}` };
+    }
+    if (following < followers * filters.minRatio) {
+      const ratio = Math.round((following / followers) * 100);
+      return { ok: false, reason: 'ratio-too-low', log: `关注/粉丝比例 ${ratio}% 低于 ${filters.minRatioPercent}%` };
+    }
+    if (FOLLOW_SPAM_BIO_RE.test(String(profile.description || ''))) {
+      return { ok: false, reason: 'spam-bio', log: '简介疑似刷粉或广告' };
+    }
+    return { ok: true, reason: '', mutual: FOLLOW_MUTUAL_BIO_RE.test(String(profile.description || '')) };
+  }
+
+  let followProfileCache = null;
+
+  function loadFollowProfileCache() {
+    if (followProfileCache) return followProfileCache;
+    followProfileCache = new Map();
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(FOLLOW_PROFILE_CACHE_KEY) || 'null');
+      if (raw && typeof raw === 'object') {
+        for (const [handle, entry] of Object.entries(raw)) {
+          if (entry && typeof entry.ts === 'number' && Date.now() - entry.ts < FOLLOW_PROFILE_CACHE_TTL_MS) {
+            followProfileCache.set(handle, entry);
+          }
+        }
+      }
+    } catch (_) {}
+    return followProfileCache;
+  }
+
+  function persistFollowProfileCache() {
+    if (!followProfileCache) return;
+    try {
+      const out = {};
+      const entries = Array.from(followProfileCache.entries())
+        .sort((a, b) => Number(b[1]?.ts || 0) - Number(a[1]?.ts || 0))
+        .slice(0, 400);
+      for (const [handle, entry] of entries) out[handle] = entry;
+      sessionStorage.setItem(FOLLOW_PROFILE_CACHE_KEY, JSON.stringify(out));
+    } catch (_) {}
+  }
+
+  function cachedFollowProfile(handle) {
+    const cache = loadFollowProfileCache();
+    const entry = cache.get(handle);
+    if (!entry) return null;
+    if (Date.now() - Number(entry.ts || 0) > FOLLOW_PROFILE_CACHE_TTL_MS) {
+      cache.delete(handle);
+      return null;
+    }
+    return entry.profile || null;
+  }
+
+  async function fetchFollowProfile(handle, { force = false } = {}) {
+    const normalized = validHandle(handle);
+    if (!normalized) return null;
+    if (!force) {
+      const cached = cachedFollowProfile(normalized);
+      if (cached) return cached;
+    }
+    const response = await requestBridge('XEE_FX_PROFILE', { handle: normalized }, 20000);
+    const profile = response?.ok ? response.profile : null;
+    if (!profile || !validHandle(profile.handle)) return null;
+    const cache = loadFollowProfileCache();
+    cache.set(validHandle(profile.handle), { ts: Date.now(), profile });
+    persistFollowProfileCache();
+    return profile;
+  }
+
+  async function fetchFollowFollowers(handle, count = FOLLOW_FOLLOWER_PAGE_SIZE) {
+    const normalized = validHandle(handle);
+    if (!normalized) return null;
+    const response = await requestBridge('XEE_FX_FOLLOWERS', { handle: normalized, count }, 20000);
+    if (!response?.ok || !Array.isArray(response.users)) return null;
+    const cache = loadFollowProfileCache();
+    const now = Date.now();
+    const users = [];
+    for (const user of response.users) {
+      const profileHandle = validHandle(user?.handle);
+      if (!profileHandle) continue;
+      const profile = { ...user, handle: profileHandle };
+      cache.set(profileHandle, { ts: now, profile });
+      users.push(profile);
+    }
+    persistFollowProfileCache();
+    return { users, cursor: response.cursor || null };
+  }
 
   function readFollowFlow() {
     try {
@@ -4172,6 +4357,96 @@
   function clearFollowFlow() {
     try { sessionStorage.removeItem(FOLLOW_FLOW_STORAGE_KEY); } catch (_) {}
     updateAutomationStatus();
+  }
+
+  function normalizeFollowFlow(flow) {
+    const safe = flow && typeof flow === 'object' ? flow : {};
+    if (!Array.isArray(safe.seeds)) safe.seeds = [];
+    if (!Array.isArray(safe.processed)) safe.processed = [];
+    if (!Array.isArray(safe.followed)) safe.followed = [];
+    if (!Array.isArray(safe.failedSeeds)) safe.failedSeeds = [];
+    if (typeof safe.returnUrl !== 'string' || !safe.returnUrl) safe.returnUrl = location.href;
+    if (typeof safe.phase !== 'string' || !safe.phase) safe.phase = 'idle';
+    if (typeof safe.phaseHandle !== 'string') safe.phaseHandle = '';
+    if (!Number(safe.phaseStartedAt)) safe.phaseStartedAt = 0;
+    if (!Number(safe.scrollAttempts)) safe.scrollAttempts = 0;
+    if (!Number(safe.nextAllowedAt)) safe.nextAllowedAt = 0;
+    if (!Number(safe.lastFollowAt)) safe.lastFollowAt = 0;
+    if (!Number(safe.seedEnteredAt)) safe.seedEnteredAt = 0;
+    safe.version = 3;
+    safe.kind = 'fission';
+    return safe;
+  }
+
+  function createFollowFlow() {
+    const returnUrl = seedFollowersPageHandle()
+      ? `${location.origin}/home`
+      : location.href;
+    return normalizeFollowFlow({
+      version: 3,
+      kind: 'fission',
+      returnUrl,
+      seeds: [],
+      processed: [],
+      followed: [],
+      failedSeeds: [],
+      phase: 'idle',
+      phaseHandle: '',
+      phaseStartedAt: 0,
+      scrollAttempts: 0,
+      seedEnteredAt: 0,
+      nextAllowedAt: 0,
+      lastFollowAt: 0,
+      lastResult: '',
+    });
+  }
+
+  function safeFollowReturnUrl(flow) {
+    try {
+      const url = new URL(String(flow?.returnUrl || '/home'), location.origin);
+      return url.origin === location.origin ? url.href : `${location.origin}/home`;
+    } catch (_) { return `${location.origin}/home`; }
+  }
+
+  function followWasProcessed(flow, handle) {
+    const normalized = validHandle(handle);
+    if (!normalized) return false;
+    return (Array.isArray(flow?.processed) ? flow.processed : [])
+      .some((item) => validHandle(item?.handle || item) === normalized);
+  }
+
+  function markFollowProcessed(flow, handle, result) {
+    const normalized = validHandle(handle);
+    if (!normalized) return;
+    const list = (Array.isArray(flow.processed) ? flow.processed : [])
+      .filter((item) => validHandle(item?.handle || item) !== normalized);
+    list.push({ handle: normalized, result: String(result || ''), at: Date.now() });
+    flow.processed = list.slice(-FOLLOW_MAX_PROCESSED);
+  }
+
+  function seedFollowersPageHandle() {
+    const match = location.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/(?:verified_followers|followers)\/?$/);
+    if (!match) return '';
+    const handle = match[1].toLowerCase();
+    return RESERVED_PROFILE_HANDLES.has(handle) ? '' : handle;
+  }
+
+  function profilePageHandle() {
+    const match = location.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/?$/);
+    if (!match) return '';
+    const handle = match[1].toLowerCase();
+    return RESERVED_PROFILE_HANDLES.has(handle) ? '' : handle;
+  }
+
+  function navigateForFollow(path, flow) {
+    const url = new URL(path, location.origin).href;
+    if (flow) {
+      flow.phaseStartedAt = Date.now();
+      flow.scrollAttempts = 0;
+      saveFollowFlow(flow);
+    }
+    try { location.assign(url); }
+    catch (_) { location.href = url; }
   }
 
   function followButtonIsAlreadyHandled(button) {
@@ -4374,6 +4649,7 @@
     }
     return Array.from(cards.values());
   }
+
   function collectVisibleFollowCards() {
     return collectUserSearchCards().filter((result) => isVisible(followButtonForUserCard(result.container)));
   }
@@ -4400,7 +4676,7 @@
     const notConfirmed = { confirmed: false, clicked: false };
     if (!handle || (await syncFollowCooldownStatus()) > 0) return notConfirmed;
     // A basic visible-card pass must yield to full automation, and an in-flight
-    // full-search pass must stop if the user turned that mode off while waiting.
+    // full-fission pass must stop if the user turned that mode off while waiting.
     if (Boolean(fullAutomation) !== Boolean(pageAutomation.autoFollowFull)) return notConfirmed;
     // The account list may virtualize/recycle rows while a cooldown check is
     // awaiting storage. Re-resolve by handle and verify the row still belongs
@@ -4408,7 +4684,7 @@
     const liveCard = currentFollowCardForHandle(handle, result?.container);
     if (!liveCard || !userHandlesIn(liveCard.container).includes(handle)) return notConfirmed;
     // This is the final guard shared by every automatic-follow path, whether
-    // basic auto-follow is enabled or a full-search flow has just been stopped.
+    // basic auto-follow is enabled or a full-fission flow has just been stopped.
     if (!userCardHasBlueVerification(liveCard.container)) {
       return { ...notConfirmed, skipped: 'unverified' };
     }
@@ -4441,190 +4717,6 @@
     return notConfirmed;
   }
 
-  function escapeRegExp(value) {
-    return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
-  function userCardBioText(container) {
-    const explicit = container.querySelector('[data-testid="UserDescription"]');
-    if (explicit) return String(explicit.innerText || explicit.textContent || '').replace(/\s+/g, ' ').trim();
-    // Newer X user cards sometimes omit the UserDescription test id. The bio
-    // is rendered as a dir="auto" block outside the name/handle/follow control.
-    const followButton = followButtonForUserCard(container);
-    const isHidden = (node) => {
-      if (!node?.getAttribute) return false;
-      if (String(node.getAttribute('style') || '').replace(/\s+/g, '').toLowerCase().includes('display:none')) return true;
-      try { return window.getComputedStyle?.(node)?.display === 'none'; } catch (_) { return false; }
-    };
-    const blocks = Array.from(container.querySelectorAll('div[dir="auto"]'))
-      .filter((node) => !isHidden(node))
-      .filter((node) => !node.closest('[data-testid="User-Name"], [data-testid="UserName"]'))
-      .filter((node) => !followButton?.contains(node))
-      .filter((node) => {
-        const control = node.closest?.('button, a');
-        return !control || control === container || !container.contains(control);
-      })
-      .filter((node) => !node.querySelector('div[dir="auto"]'));
-    const parts = blocks.map((node) => String(node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim())
-      .filter(Boolean);
-    return Array.from(new Set(parts)).join(' ').trim();
-  }
-
-  function userSearchSummary(result) {
-    const nameNode = result.container.querySelector('[data-testid="User-Name"], [data-testid="UserName"]');
-    const cardText = String(result.container.innerText || result.container.textContent || '').replace(/\s+/g, ' ').trim();
-    let displayName = String(nameNode?.innerText || nameNode?.textContent || '').trim();
-    if (!displayName) displayName = String(result.link?.innerText || result.link?.textContent || '').trim();
-    if (!displayName) displayName = cardText;
-    if (result.handle) {
-      displayName = displayName.replace(new RegExp(`@${escapeRegExp(result.handle)}(?![A-Za-z0-9_])`, 'ig'), ' ');
-    }
-    let bio = userCardBioText(result.container);
-    if (!bio) {
-      // Subtract known card labels as a last resort so terms in the bio are
-      // still matchable even when no dedicated bio node can be located.
-      let remainder = cardText;
-      const nameText = String(nameNode?.innerText || nameNode?.textContent || result.link?.innerText || '').replace(/\s+/g, ' ').trim();
-      if (nameText) remainder = remainder.split(nameText).join(' ');
-      if (result.handle) remainder = remainder.replace(new RegExp(`@${escapeRegExp(result.handle)}(?![A-Za-z0-9_])`, 'ig'), ' ');
-      const followLabel = String(followButtonForUserCard(result.container)?.textContent || '').replace(/\s+/g, ' ').trim();
-      if (followLabel) remainder = remainder.split(followLabel).join(' ');
-      bio = remainder.replace(/\s+/g, ' ').trim();
-    }
-    return { displayName: displayName.replace(/\s+/g, ' ').trim(), bio };
-  }
-
-  function userSearchResultMatches(result, term) {
-    // Only the configured target list is split. Commas/semicolons inside a
-    // profile name or bio stay ordinary searchable characters.
-    const needle = normalizeFollowText(term);
-    if (!needle) return false;
-    const summary = userSearchSummary(result);
-    return [summary.displayName, summary.bio]
-      .some((field) => normalizeFollowText(field).includes(needle));
-  }
-
-  async function processVisibleFollowMatches(targets = configuredFollowTargets()) {
-    if (!settings.autoFollow || pageAutomation.autoFollowFull || !targets.length
-      || followCooldownRemainingMs() > 0 || Date.now() < nextVisibleFollowAt) return false;
-    if ((await syncFollowCooldownStatus()) > 0 || pageAutomation.autoFollowFull) return false;
-    const ownHandles = ownHandleSet();
-    for (const result of collectVisibleFollowCards()) {
-      if (pageAutomation.autoFollowFull) return false;
-      const term = targets.find((target) => userSearchResultMatches(result, target));
-      if (!term) continue;
-      const key = `${term}\u001f${result.handle}`;
-      if (visibleFollowProcessed.has(key)) continue;
-      if (ownHandles.has(result.handle)) {
-        visibleFollowProcessed.add(key);
-        continue;
-      }
-      const button = followButtonForUserCard(result.container);
-      if (!button || !isVisible(button)) continue;
-      if (followButtonIsAlreadyHandled(button)) {
-        visibleFollowProcessed.add(key);
-        continue;
-      }
-      if (!followButtonCanBeClicked(button)) continue;
-      if (!userCardHasBlueVerification(result.container)) {
-        logUnverifiedFollowSkip(term, result.handle);
-        continue;
-      }
-      if (Date.now() < (visibleFollowRetryAt.get(key) || 0)) continue;
-
-      const action = isFollowBackControl(button) ? '回关' : '关注';
-      setFollowAutomationStatusNotice(`正在${action}蓝 V 用户 @${result.handle}…`, 12000);
-      const followResult = await clickFollowButton(result);
-      if (followResult.skipped === 'unverified') {
-        logUnverifiedFollowSkip(term, result.handle);
-        setFollowAutomationStatusNotice(`未检测到蓝 V，已跳过 @${result.handle}。`, 5000);
-        continue;
-      }
-      if (!followResult.confirmed && pageAutomation.autoFollowFull) return false;
-      if (!followResult.confirmed) {
-        if (followCooldownRemainingMs() > 0) {
-          nextVisibleFollowAt = Math.max(nextVisibleFollowAt, followCooldownUntil);
-          setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停。', 5000);
-          return true;
-        }
-        visibleFollowRetryAt.set(key, Date.now() + 3000);
-        setFollowAutomationStatusNotice(`暂未确认对 @${result.handle} 的操作，将稍后重试。`, 5000);
-        bridgeSend('XEE_LOG', { line: `匹配用户 @${result.handle} 的${action}按钮未确认成功，将在重试间隔后再试。` });
-        return true;
-      }
-      visibleFollowProcessed.add(key);
-      visibleFollowRetryAt.delete(key);
-      if (followResult.clicked) {
-        nextVisibleFollowAt = Date.now() + followIntervalDelay();
-        const confirmedAction = followResult.action || action;
-        setFollowAutomationStatusNotice(`已${confirmedAction}蓝 V 用户 @${result.handle}。`, 6500);
-        bridgeSend('XEE_LOG', { line: `已确认${confirmedAction}可见匹配用户 @${result.handle}（匹配字符「${term}」）。` });
-        await recordConfirmedFollow(result.handle).catch((error) => {
-          bridgeSend('XEE_LOG', { line: `已确认${confirmedAction} @${result.handle}，但今日关注统计更新失败：${error.message || String(error)}` });
-        });
-        await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() });
-      } else {
-        bridgeSend('XEE_LOG', { line: `匹配用户 @${result.handle} 已处于关注状态，未重复操作。` });
-      }
-      return true;
-    }
-    return false;
-  }
-
-  function createFollowFlow(targets) {
-    return {
-      signature: followTargetSignature(targets),
-      returnUrl: location.href,
-      processedTerms: [],
-      processedAccounts: [],
-      activeTerm: '',
-      searchStartedAt: 0,
-      nextAllowedAt: 0,
-      lastFollowAt: 0,
-      scrollAttempts: 0,
-      complete: false,
-    };
-  }
-
-  function safeFollowReturnUrl(flow) {
-    try {
-      const url = new URL(String(flow?.returnUrl || '/home'), location.origin);
-      return url.origin === location.origin ? url.href : `${location.origin}/home`;
-    } catch (_) { return `${location.origin}/home`; }
-  }
-
-  function returnFromFollowSearch(flow) {
-    const returnUrl = safeFollowReturnUrl(flow);
-    clearFollowFlow();
-    try { location.replace(returnUrl); }
-    catch (_) { location.assign(`${location.origin}/home`); }
-  }
-
-  function searchForFollowTarget(term, flow) {
-    const url = new URL('/search', location.origin);
-    url.searchParams.set('q', term);
-    url.searchParams.set('src', 'typed_query');
-    url.searchParams.set('f', 'user');
-    flow.activeTerm = term;
-    flow.searchStartedAt = Date.now();
-    flow.scrollAttempts = 0;
-    saveFollowFlow(flow);
-    location.assign(url.href);
-  }
-
-  function processedAccountsForTerm(flow, term) {
-    const accounts = Array.isArray(flow.processedAccounts) ? flow.processedAccounts : [];
-    return new Set(accounts.filter((item) => item?.term === term).map((item) => String(item.handle || '')));
-  }
-
-  function markFollowAccountProcessed(flow, term, handle) {
-    const accounts = Array.isArray(flow.processedAccounts) ? flow.processedAccounts : [];
-    if (!accounts.some((item) => item?.term === term && item?.handle === handle)) {
-      accounts.push({ term, handle });
-    }
-    flow.processedAccounts = accounts;
-  }
-
   function followIntervalDelay() {
     const interval = configuredTimeMs(settings.followIntervalMs, 250);
     return jitterDelay(Math.min(3600000, interval));
@@ -4637,224 +4729,385 @@
     return interval < maxPause;
   }
 
-  function completeFollowSearchTerm(flow, term, result) {
-    const processedTerms = new Set(Array.isArray(flow.processedTerms) ? flow.processedTerms : []);
-    processedTerms.add(term);
-    flow.processedTerms = Array.from(processedTerms);
-    flow.activeTerm = '';
-    flow.searchStartedAt = 0;
-    flow.lastFollowAt = 0;
-    flow.scrollAttempts = 0;
-    flow.lastResult = result;
-    const targets = configuredFollowTargets();
-    flow.complete = targets.every((target) => processedTerms.has(target));
+  function followPageCandidates(flow) {
+    const candidates = [];
+    let changed = false;
+    const cards = collectUserSearchCards();
+    for (const card of cards) {
+      const handle = validHandle(card.handle);
+      if (!handle || ownHandleSet().has(handle)) continue;
+      if (followWasProcessed(flow, handle)) continue;
+      if (Number(flow.profileFailures?.[handle]) >= 2) continue;
+      if (!isVisible(card.container)) continue;
+      const button = followButtonForUserCard(card.container);
+      if (!button || !isVisible(button)) continue;
+      if (followButtonIsAlreadyHandled(button)) {
+        markFollowProcessed(flow, handle, 'already-following');
+        changed = true;
+        continue;
+      }
+      const cached = cachedFollowProfile(handle);
+      const evaluation = cached ? evaluateFollowCandidate(cached) : null;
+      candidates.push({
+        handle,
+        container: card.container,
+        profile: cached || null,
+        evaluation,
+        blueV: userCardHasBlueVerification(card.container),
+      });
+    }
+    if (changed) saveFollowFlow(flow);
+    return { candidates, cardCount: cards.length };
+  }
+
+  function findUserCardContainerOnPage(handle) {
+    const normalized = validHandle(handle);
+    if (!normalized) return null;
+    const card = collectUserSearchCards().find((result) => result.handle === normalized);
+    return card?.container || null;
+  }
+
+  function pickWeightedFollowCandidate(candidates) {
+    if (!candidates.length) return null;
+    const weight = (candidate) => {
+      let value = 1;
+      if (candidate.evaluation?.ok) value += candidate.evaluation.mutual ? 6 : 2;
+      else if (candidate.profile?.description && FOLLOW_MUTUAL_BIO_RE.test(candidate.profile.description)) value += 4;
+      if (candidate.blueV) value += 1;
+      return value;
+    };
+    const total = candidates.reduce((sum, candidate) => sum + weight(candidate), 0);
+    let roll = Math.random() * total;
+    for (const candidate of candidates) {
+      roll -= weight(candidate);
+      if (roll <= 0) return candidate;
+    }
+    return candidates[candidates.length - 1];
+  }
+
+  // 全自动关注 = 裂变模式：随机选择一个蓝 V 账号作为种子，进入其关注者列表。
+  // X 已不再随滚动继续加载关注者列表，因此不依赖无限滚动：处理当前页可见的
+  // 用户卡片（用 FxTwitter 补全粉丝/关注数并核对 蓝 V、粉丝 < 5000、
+  // 关注数 ≥ 粉丝 80%），关注成功后的账号会加入种子池，同时其关注者列表中
+  // 符合条件的蓝 V 也会补充进种子池，供下一轮随机挑一个账号继续裂变。
+  async function processFissionFollowFlow(flow) {
+    if (!pageAutomation.autoFollowFull) return;
+    if (followCooldownRemainingMs() > 0) return;
+    if (Date.now() < Number(flow.nextAllowedAt || 0)) return;
+    if ((await syncFollowCooldownStatus()) > 0) return;
+    const cooldown = followCooldownRemainingMs();
+    if (cooldown > 0) {
+      flow.nextAllowedAt = Math.max(Number(flow.nextAllowedAt) || 0, Date.now() + cooldown);
+      saveFollowFlow(flow);
+      return;
+    }
+
+    const seed = seedFollowersPageHandle();
+    if (!seed) {
+      if (flow.phase !== 'idle') {
+        flow.phase = 'idle';
+        flow.phaseHandle = '';
+        flow.phaseStartedAt = 0;
+        flow.seedEnteredAt = 0;
+        saveFollowFlow(flow);
+      }
+      return;
+    }
+
+    if (flow.phase !== 'seed-page' || flow.phaseHandle !== seed) {
+      flow.phase = 'seed-page';
+      flow.phaseHandle = seed;
+      flow.phaseStartedAt = Date.now();
+      flow.seedEnteredAt = Date.now();
+      saveFollowFlow(flow);
+    } else if (!flow.seedEnteredAt) {
+      flow.seedEnteredAt = Date.now();
+      saveFollowFlow(flow);
+    }
+    if (Date.now() - Number(flow.seedEnteredAt || Date.now()) < 800) return;
+    if (!flow.seeds.includes(seed) && flow.seeds.length < FOLLOW_MAX_SEEDS) flow.seeds.push(seed);
+
+    const { candidates, cardCount } = followPageCandidates(flow);
+    // 被过滤掉的卡会被标记为已处理（返回 false），此时要继续尝试同页的其他候选，
+    // 不能因为一个账号不符合条件就把整个种子页判定为已轮询完毕。
+    let remaining = candidates.slice();
+    while (remaining.length) {
+      const chosen = pickWeightedFollowCandidate(remaining);
+      if (!chosen) break;
+      remaining = remaining.filter((item) => item !== chosen);
+      const handled = await processFollowCandidate(flow, chosen);
+      if (handled) return;
+      if (followCooldownRemainingMs() > 0 || Date.now() < Number(flow.nextAllowedAt || 0)) {
+        saveFollowFlow(flow);
+        return;
+      }
+      if (pageAutomation.autoFollowFull !== true) return;
+    }
+
+    // 关注者页面刚打开时卡片可能尚未渲染；在超时窗口内先等待用户卡片出现，
+    // 避免刚到页面就判定种子已处理完并立刻跳走。
+    const elapsed = Date.now() - Number(flow.phaseStartedAt || Date.now());
+    if (!cardCount && elapsed < 15000) {
+      flow.nextAllowedAt = Date.now() + jitterDelay(2200);
+      saveFollowFlow(flow);
+      return;
+    }
+
+    // 当前种子页的可见卡片已处理完：把它记入已轮询种子，换下一个蓝 V 种子继续裂变。
+    if (!flow.failedSeeds.includes(seed)) flow.failedSeeds.push(seed);
+    flow.failedSeeds = flow.failedSeeds.slice(-80);
+    flow.phase = 'idle';
+    flow.phaseHandle = '';
+    flow.phaseStartedAt = 0;
+    flow.seedEnteredAt = 0;
+    flow.nextAllowedAt = Date.now() + jitterDelay(1800);
     saveFollowFlow(flow);
-    bridgeSend('XEE_LOG', { line: result === 'followed'
-      ? `已完成关注字符「${term}」的搜索。`
-      : result === 'not-found'
-        ? `搜索未找到显示名称或简介包含「${term}」的用户。`
-        : `已完成匹配字符「${term}」的可见用户处理。` });
-    try { location.replace(safeFollowReturnUrl(flow)); }
+    returnToFollowQueue(flow);
+  }
+
+  function returnToFollowQueue(flow) {
+    const target = safeFollowReturnUrl(flow);
+    if (location.href === target) return;
+    try { location.replace(target); }
     catch (_) { location.assign(`${location.origin}/home`); }
   }
 
-  async function processFollowSearchPage(flow) {
-    const targets = configuredFollowTargets();
-    const term = String(flow.activeTerm || '').toLocaleLowerCase();
-    if (!pageAutomation.autoFollowFull || flow.signature !== followTargetSignature(targets) || !targets.includes(term)) {
-      returnFromFollowSearch(flow);
-      return;
-    }
-    let cooldownRemaining = followCooldownRemainingMs();
-    if (cooldownRemaining > 0) {
-      flow.nextAllowedAt = Math.max(Number(flow.nextAllowedAt) || 0, Date.now() + cooldownRemaining);
-      saveFollowFlow(flow);
-      return;
-    }
-    if (Date.now() < Number(flow.nextAllowedAt || 0)) return;
-    cooldownRemaining = await syncFollowCooldownStatus();
-    if (cooldownRemaining > 0) {
-      flow.nextAllowedAt = Math.max(Number(flow.nextAllowedAt) || 0, Date.now() + cooldownRemaining);
-      saveFollowFlow(flow);
-      return;
-    }
-    if (Number(flow.lastFollowAt) && Number(flow.nextAllowedAt) <= Date.now()) {
-      flow.searchStartedAt = Date.now();
-      flow.scrollAttempts = 0;
-      flow.lastFollowAt = 0;
-      saveFollowFlow(flow);
-    }
+  async function processFollowCandidate(flow, candidate) {
+    const handle = validHandle(candidate?.handle);
+    if (!handle) return false;
+    if (ownHandleSet().has(handle) || followWasProcessed(flow, handle)) return false;
 
-    const ownHandles = ownHandleSet();
-    const matches = collectUserSearchCards().filter((result) => userSearchResultMatches(result, term));
-    const processed = processedAccountsForTerm(flow, term);
-    let recordsChanged = false;
-    for (const result of matches) {
-      if (processed.has(result.handle)) continue;
-      if (ownHandles.has(result.handle)) {
-        markFollowAccountProcessed(flow, term, result.handle);
-        recordsChanged = true;
-        continue;
+    let profile = candidate.profile;
+    if (!profile) profile = await fetchFollowProfile(handle).catch(() => null);
+    if (!profile) {
+      // 无法读取粉丝/关注数据时不能核对筛选条件；记录失败次数，避免在同一次
+      // 页面停留期间反复请求同一账号。
+      flow.profileFailures = flow.profileFailures && typeof flow.profileFailures === 'object'
+        ? flow.profileFailures : {};
+      const attempts = (Number(flow.profileFailures[handle]) || 0) + 1;
+      flow.profileFailures[handle] = attempts;
+      if (!candidate.blueV || attempts >= 2) {
+        markFollowProcessed(flow, handle, 'profile-unavailable');
+        logFollowSkip(handle, '无法读取粉丝数据');
       }
-      const button = followButtonForUserCard(result.container);
-      if (!button) continue;
-      if (followButtonIsAlreadyHandled(button)) {
-        markFollowAccountProcessed(flow, term, result.handle);
-        recordsChanged = true;
-        continue;
-      }
-      if (!userCardHasBlueVerification(result.container)) {
-        logUnverifiedFollowSkip(term, result.handle);
-        continue;
-      }
-      if (!isVisible(result.container) || !isVisible(button) || !followButtonCanBeClicked(button)) continue;
-      const action = isFollowBackControl(button) ? '回关' : '关注';
-      setFollowAutomationStatusNotice(`正在${action}蓝 V 用户 @${result.handle}…`, 12000);
-      const followResult = await clickFollowButton(result, { fullAutomation: true });
-      if (followResult.skipped === 'unverified') {
-        logUnverifiedFollowSkip(term, result.handle);
-        setFollowAutomationStatusNotice(`未检测到蓝 V，已跳过 @${result.handle}。`, 5000);
-        continue;
-      }
-      if (!followResult.confirmed && !pageAutomation.autoFollowFull) return;
-      if (!followResult.confirmed) {
-        if (followCooldownRemainingMs() > 0) {
-          flow.nextAllowedAt = Math.max(Date.now() + followCooldownRemainingMs(), Number(flow.nextAllowedAt) || 0);
-          saveFollowFlow(flow);
-          setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停。', 5000);
-          return;
-        }
-        flow.nextAllowedAt = Date.now() + 1800;
-        saveFollowFlow(flow);
-        setFollowAutomationStatusNotice(`暂未确认对 @${result.handle} 的操作，将稍后重试。`, 5000);
-        bridgeSend('XEE_LOG', { line: `匹配用户 @${result.handle} 的${action}按钮未确认成功，将稍后重试。` });
-        return;
-      }
-      markFollowAccountProcessed(flow, term, result.handle);
-      if (followResult.clicked) {
-        flow.lastFollowAt = Date.now();
-        flow.nextAllowedAt = flow.lastFollowAt + followIntervalDelay();
-        flow.lastResult = 'followed';
-      } else {
-        flow.lastFollowAt = 0;
-        flow.nextAllowedAt = Date.now();
-        flow.lastResult = 'processed';
-      }
-      saveFollowFlow(flow);
-      if (followResult.clicked) {
-        const confirmedAction = followResult.action || action;
-        setFollowAutomationStatusNotice(`已${confirmedAction}蓝 V 用户 @${result.handle}。`, 6500);
-        await recordConfirmedFollow(result.handle).catch((error) => {
-          bridgeSend('XEE_LOG', { line: `已确认${confirmedAction} @${result.handle}，但今日关注统计更新失败：${error.message || String(error)}` });
-        });
-        bridgeSend('XEE_LOG', { line: `已确认${confirmedAction}蓝 V 匹配用户 @${result.handle}（匹配字符「${term}」）。` });
-        await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() });
-      } else {
-        bridgeSend('XEE_LOG', { line: `匹配用户 @${result.handle} 已处于关注状态，未重复操作。` });
-      }
-      return;
-    }
-    if (recordsChanged) {
-      flow.processedAccounts = Array.isArray(flow.processedAccounts) ? flow.processedAccounts : [];
-      saveFollowFlow(flow);
-    }
-
-    const latestProcessed = processedAccountsForTerm(flow, term);
-    const pendingMatches = matches.filter((result) => !latestProcessed.has(result.handle)
-      && userCardHasBlueVerification(result.container));
-    const startedAt = Number(flow.searchStartedAt) || Date.now();
-    // Keep loading search results when no visible Follow control was handled.
-    // In particular, a matching name/bio may include punctuation and its card
-    // may be rendered below the fold or without a button in the initial pass.
-    if (flow.scrollAttempts < FOLLOW_SEARCH_SCROLLS && Date.now() - startedAt < FOLLOW_SEARCH_TIMEOUT_MS) {
-      flow.scrollAttempts += 1;
-      flow.nextAllowedAt = Date.now() + jitterDelay(1600);
-      saveFollowFlow(flow);
-      window.scrollBy({ top: Math.max(450, Math.round(window.innerHeight * 0.72)), behavior: 'smooth' });
-      return;
-    }
-    if (matches.length > 0 && pendingMatches.length === 0) {
-      completeFollowSearchTerm(flow, term, flow.lastResult || 'processed');
-      return;
-    }
-    if (!matches.length && flow.scrollAttempts >= FOLLOW_SEARCH_SCROLLS) {
-      completeFollowSearchTerm(flow, term, 'not-found');
-      return;
-    }
-
-    if (Date.now() - startedAt >= FOLLOW_SEARCH_TIMEOUT_MS) {
-      completeFollowSearchTerm(flow, term, matches.length ? 'processed' : 'not-found');
-    }
-  }
-
-  function prepareFollowFlow(targets) {
-    const signature = followTargetSignature(targets);
-    let flow = readFollowFlow();
-    if (!flow || flow.signature !== signature) flow = createFollowFlow(targets);
-    if (!Array.isArray(flow.processedTerms)) flow.processedTerms = [];
-    if (!Array.isArray(flow.processedAccounts)) flow.processedAccounts = [];
-    const processedTerms = new Set(flow.processedTerms);
-    flow.complete = targets.every((term) => processedTerms.has(term));
-    return flow;
-  }
-
-  function maybeStartFollowSearch() {
-    if (!pageAutomation.autoFollowFull || followCooldownRemainingMs() > 0) return false;
-    const targets = configuredFollowTargets();
-    if (!targets.length || location.pathname === '/search') return false;
-    const flow = prepareFollowFlow(targets);
-    saveFollowFlow(flow);
-    if (flow.activeTerm || flow.complete || Date.now() < Number(flow.nextAllowedAt || 0)) return false;
-    const processedTerms = new Set(flow.processedTerms || []);
-    const nextTerm = targets.find((term) => !processedTerms.has(term));
-    if (!nextTerm) {
-      flow.complete = true;
       saveFollowFlow(flow);
       return false;
     }
-    searchForFollowTarget(nextTerm, flow);
+    if (flow.profileFailures && flow.profileFailures[handle]) delete flow.profileFailures[handle];
+
+    const evaluation = evaluateFollowCandidate(profile);
+    if (!evaluation.ok) {
+      markFollowProcessed(flow, handle, evaluation.reason || 'filtered');
+      logFollowSkip(handle, evaluation.log || '不符合筛选条件');
+      saveFollowFlow(flow);
+      return false;
+    }
+
+    const container = candidate.container || findUserCardContainerOnPage(handle);
+    if (!container) return false;
+
+    setFollowAutomationStatusNotice(`正在检查并关注 @${handle}…`, 12000);
+    const followResult = await clickFollowButton({ handle, container }, { fullAutomation: pageAutomation.autoFollowFull });
+    if (followResult.skipped === 'unverified') {
+      markFollowProcessed(flow, handle, 'unverified');
+      logFollowSkip(handle, '未检测到蓝 V');
+      saveFollowFlow(flow);
+      return false;
+    }
+    if (!followResult.confirmed) {
+      if (followCooldownRemainingMs() > 0) {
+        flow.nextAllowedAt = Math.max(Date.now() + followCooldownRemainingMs(), Number(flow.nextAllowedAt) || 0);
+        saveFollowFlow(flow);
+        setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停。', 5000);
+        return false;
+      }
+      flow.nextAllowedAt = Date.now() + 1800;
+      saveFollowFlow(flow);
+      setFollowAutomationStatusNotice(`暂未确认对 @${handle} 的操作，将稍后重试。`, 5000);
+      return false;
+    }
+
+    markFollowProcessed(flow, handle, followResult.clicked ? 'followed' : 'already-following');
+    if (followResult.clicked) {
+      flow.followed = Array.from(new Set([...flow.followed, handle])).slice(-FOLLOW_MAX_PROCESSED);
+      flow.lastFollowAt = Date.now();
+      flow.nextAllowedAt = flow.lastFollowAt + followIntervalDelay();
+      flow.lastResult = 'followed';
+      const action = followResult.action || '关注';
+      setFollowAutomationStatusNotice(`已${action}蓝 V 用户 @${handle}。`, 6500);
+      await recordConfirmedFollow(handle).catch((error) => {
+        bridgeSend('XEE_LOG', { line: `已确认${action} @${handle}，但今日关注统计更新失败：${error.message || String(error)}` });
+      });
+      bridgeSend('XEE_LOG', { line: `已确认${action}蓝 V 用户 @${handle}（${profile.followers} 粉丝 / ${profile.following} 关注${evaluation.mutual ? '，简介含回关关键词' : ''}）。` });
+      await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() });
+
+      if (pageAutomation.autoFollowFull) {
+        // 裂变：刚关注的账号加入种子池，下一轮随机选择时可能从它的关注者继续。
+        const asSeed = validHandle(handle);
+        if (asSeed && flow.seeds.length < FOLLOW_MAX_SEEDS && !flow.seeds.includes(asSeed)) {
+          flow.seeds.push(asSeed);
+        }
+      }
+    } else {
+      flow.lastResult = 'already-following';
+      bridgeSend('XEE_LOG', { line: `用户 @${handle} 已处于关注状态，未重复操作。` });
+    }
+    saveFollowFlow(flow);
     return true;
+  }
+
+  async function maybeStartFissionFlow(flow) {
+    if (!pageAutomation.autoFollowFull) return false;
+    if (followCooldownRemainingMs() > 0) return false;
+    if (Date.now() < Number(flow.nextAllowedAt || 0)) return false;
+    if (seedFollowersPageHandle()) return false;
+
+    let pool = flow.seeds.filter((seed) => {
+      const handle = validHandle(seed);
+      return handle && !flow.failedSeeds.includes(handle);
+    });
+    if (!pool.length) {
+      const own = currentUserHandle();
+      if (own && !flow.seeds.length) {
+        flow.seeds.push(own);
+        pool = [own];
+      } else if (flow.seeds.length) {
+        // 所有种子轮询过一轮后清空已访问记录，继续在这些蓝 V 之间随机裂变。
+        flow.failedSeeds = [];
+        pool = flow.seeds.map((seed) => validHandle(seed)).filter(Boolean);
+      }
+      if (!pool.length) {
+        flow.nextAllowedAt = Date.now() + jitterDelay(FOLLOW_IDLE_RETRY_MS);
+        saveFollowFlow(flow);
+        return false;
+      }
+    }
+
+    const seed = validHandle(pool[Math.floor(Math.random() * pool.length)]);
+    if (!seed) return false;
+    flow.phase = 'seed-page';
+    flow.phaseHandle = seed;
+    flow.phaseStartedAt = Date.now();
+
+    // 在跳转前用 FxTwitter 关注者列表给种子池补充更多合格蓝 V，
+    // 供后续继续随机裂变（跳转后页面会卸载，无法等待请求）。
+    const followerList = await fetchFollowFollowers(seed, FOLLOW_FOLLOWER_PAGE_SIZE).catch(() => null);
+    if (followerList?.users?.length) {
+      let added = 0;
+      for (const user of followerList.users) {
+        if (added >= FOLLOW_MAX_EXPANSION_PER_SEED) break;
+        const handle = validHandle(user?.handle);
+        if (!handle) continue;
+        const evaluation = evaluateFollowCandidate({ ...user, handle });
+        if (!evaluation.ok) continue;
+        if (flow.seeds.includes(handle) || flow.failedSeeds.includes(handle)) continue;
+        flow.seeds.push(handle);
+        added += 1;
+        if (flow.seeds.length >= FOLLOW_MAX_SEEDS) break;
+      }
+      if (added) {
+        flow.seeds = flow.seeds.slice(0, FOLLOW_MAX_SEEDS);
+        bridgeSend('XEE_LOG', { line: `裂变：从 @${seed} 的关注者中补充 ${added} 个合格蓝 V 种子。` });
+      }
+    }
+    navigateForFollow(`/${seed}/verified_followers`, flow);
+    return true;
+  }
+
+  async function processVisibleFollowMatches() {
+    if (!settings.autoFollow || pageAutomation.autoFollowFull
+      || followCooldownRemainingMs() > 0 || Date.now() < nextVisibleFollowAt) return false;
+    if ((await syncFollowCooldownStatus()) > 0 || pageAutomation.autoFollowFull) return false;
+    const ownHandles = ownHandleSet();
+    for (const result of collectVisibleFollowCards()) {
+      if (pageAutomation.autoFollowFull) return false;
+      if (!result.handle || ownHandles.has(result.handle)) continue;
+      const key = result.handle;
+      if (visibleFollowProcessed.has(key)) continue;
+      const button = followButtonForUserCard(result.container);
+      if (!button || !isVisible(button)) continue;
+      if (followButtonIsAlreadyHandled(button)) {
+        visibleFollowProcessed.add(key);
+        continue;
+      }
+      if (!followButtonCanBeClicked(button)) continue;
+      if (!userCardHasBlueVerification(result.container)) {
+        logFollowSkip(result.handle, '未检测到蓝 V');
+        continue;
+      }
+      if (Date.now() < (visibleFollowRetryAt.get(key) || 0)) continue;
+
+      setFollowAutomationStatusNotice(`正在检查 @${result.handle} 的粉丝数据…`, 12000);
+      const profile = await fetchFollowProfile(result.handle);
+      if (!profile) continue;
+      const evaluation = evaluateFollowCandidate(profile);
+      if (!evaluation.ok) {
+        logFollowSkip(result.handle, evaluation.log || '不符合筛选条件');
+        visibleFollowProcessed.add(key);
+        continue;
+      }
+      if (Date.now() < nextVisibleFollowAt) continue;
+
+      const action = isFollowBackControl(button) ? '回关' : '关注';
+      setFollowAutomationStatusNotice(`正在${action}符合条件的蓝 V 用户 @${result.handle}…`, 12000);
+      const followResult = await clickFollowButton(result);
+      if (followResult.skipped === 'unverified') {
+        logFollowSkip(result.handle, '未检测到蓝 V');
+        setFollowAutomationStatusNotice(`未检测到蓝 V，已跳过 @${result.handle}。`, 5000);
+        continue;
+      }
+      if (!followResult.confirmed && pageAutomation.autoFollowFull) return false;
+      if (!followResult.confirmed) {
+        if (followCooldownRemainingMs() > 0) {
+          nextVisibleFollowAt = Math.max(nextVisibleFollowAt, followCooldownUntil);
+          setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停。', 5000);
+          return true;
+        }
+        visibleFollowRetryAt.set(key, Date.now() + 3000);
+        setFollowAutomationStatusNotice(`暂未确认对 @${result.handle} 的操作，将稍后重试。`, 5000);
+        return true;
+      }
+      visibleFollowProcessed.add(key);
+      visibleFollowRetryAt.delete(key);
+      if (followResult.clicked) {
+        nextVisibleFollowAt = Date.now() + followIntervalDelay();
+        const confirmedAction = followResult.action || action;
+        setFollowAutomationStatusNotice(`已${confirmedAction}蓝 V 用户 @${result.handle}。`, 6500);
+        bridgeSend('XEE_LOG', { line: `已确认${confirmedAction}可见蓝 V 用户 @${result.handle}（${profile.followers} 粉丝 / ${profile.following} 关注）。` });
+        await recordConfirmedFollow(result.handle).catch((error) => {
+          bridgeSend('XEE_LOG', { line: `已确认${confirmedAction} @${result.handle}，但今日关注统计更新失败：${error.message || String(error)}` });
+        });
+        await recordAutomatedAction({ skipPause: shouldSkipFollowHumanPause() });
+      } else {
+        bridgeSend('XEE_LOG', { line: `用户 @${result.handle} 已处于关注状态，未重复操作。` });
+      }
+      return true;
+    }
+    return false;
   }
 
   async function automationTick() {
     updateAutomationStatus();
     if (automationRunning || !document.body) return;
-    const followFlow = readFollowFlow();
-    if (followFlow?.activeTerm && location.pathname === '/search') {
-      automationRunning = true;
-      try {
-        if (pageAutomation.autoFollowFull) await processFollowSearchPage(followFlow);
-        else clearFollowFlow();
-      } catch (error) {
-        bridgeSend('XEE_LOG', { line: `自动关注搜索失败：${error.message || String(error)}` });
-        returnFromFollowSearch(followFlow);
-      } finally { automationRunning = false; }
-      return;
-    }
-    if (followFlow && !pageAutomation.autoFollowFull) clearFollowFlow();
-    else if (followFlow?.activeTerm) {
-      // The user navigated away from an in-progress full-search flow; release
-      // that term and let the next feed tick resume it safely.
-      followFlow.activeTerm = '';
-      followFlow.searchStartedAt = 0;
-      followFlow.nextAllowedAt = Math.max(Number(followFlow.nextAllowedAt) || 0, Date.now() + jitterDelay(3000));
-      saveFollowFlow(followFlow);
-    }
 
-    const followTargets = configuredFollowTargets();
-    if (followTargets.length && (settings.autoFollow || pageAutomation.autoFollowFull)) {
+    const activeFollow = pageAutomation.autoFollowFull || settings.autoFollow;
+    if (activeFollow) {
       automationRunning = true;
       try {
-        if (settings.autoFollow && !pageAutomation.autoFollowFull
-          && await processVisibleFollowMatches(followTargets)) return;
         if (pageAutomation.autoFollowFull) {
+          const flow = normalizeFollowFlow(readFollowFlow());
           if (!shouldSkipFollowHumanPause() && await maybeHumanIdleBreak()) return;
-          if (maybeStartFollowSearch()) return;
+          if (!seedFollowersPageHandle()) await maybeStartFissionFlow(flow);
+          else await processFissionFollowFlow(flow);
+          return;
         }
+        if (settings.autoFollow) await processVisibleFollowMatches();
+        return;
       } catch (error) {
         bridgeSend('XEE_LOG', { line: `自动关注失败：${error.message || String(error)}` });
       } finally { automationRunning = false; }
     }
+    if (!pageAutomation.autoFollowFull && readFollowFlow()) clearFollowFlow();
 
     const fullReplyFlow = readFullReplyFlow();
     const shouldProcessFullReply = pageAutomation.autoReplyFull
@@ -4869,7 +5122,7 @@
   }
 
   function automationTickIntervalMs() {
-    const followEnabled = (settings.autoFollow || pageAutomation.autoFollowFull) && configuredFollowTargets().length > 0;
+    const followEnabled = settings.autoFollow || pageAutomation.autoFollowFull;
     if (!followEnabled) return 1800;
     return Math.max(100, Math.min(1800, configuredTimeMs(settings.followIntervalMs, 250)));
   }

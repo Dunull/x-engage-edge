@@ -37,6 +37,16 @@
       chrome.runtime.sendMessage({ type: 'XEE_AI_GENERATE', payload: d.payload || {} })
         .then((res) => postToMain({ type: 'XEE_AI_RESULT', requestId, ok: !!res?.ok, text: res?.text || '', error: res?.error || '' }))
         .catch((e) => postToMain({ type: 'XEE_AI_RESULT', requestId, ok: false, text: '', error: e.message || String(e) }));
+    } else if (d.type === 'XEE_FX_PROFILE') {
+      const requestId = d.requestId || `fx-${Date.now()}`;
+      chrome.runtime.sendMessage({ type: 'XEE_FX_PROFILE', handle: String(d.handle || '') })
+        .then((res) => postToMain({ type: 'XEE_FX_PROFILE_RESULT', requestId, ok: !!res?.ok, profile: res?.profile || null, error: res?.error || '' }))
+        .catch((e) => postToMain({ type: 'XEE_FX_PROFILE_RESULT', requestId, ok: false, profile: null, error: e.message || String(e) }));
+    } else if (d.type === 'XEE_FX_FOLLOWERS') {
+      const requestId = d.requestId || `fxf-${Date.now()}`;
+      chrome.runtime.sendMessage({ type: 'XEE_FX_FOLLOWERS', handle: String(d.handle || ''), count: Number(d.count) || 100 })
+        .then((res) => postToMain({ type: 'XEE_FX_FOLLOWERS_RESULT', requestId, ok: !!res?.ok, users: Array.isArray(res?.users) ? res.users : [], cursor: res?.cursor || null, error: res?.error || '' }))
+        .catch((e) => postToMain({ type: 'XEE_FX_FOLLOWERS_RESULT', requestId, ok: false, users: [], cursor: null, error: e.message || String(e) }));
     } else if (d.type === 'XEE_GET_STATUS') {
       chrome.runtime.sendMessage({ type: 'XEE_GET_STATUS' })
         .then((res) => postToMain({ type: 'XEE_STATUS_RESULT', requestId: d.requestId, ok: !!res?.ok, status: res?.status || null }))

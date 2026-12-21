@@ -14,6 +14,7 @@
     "https://x.com/*",
     "https://pro.x.com/*",
     "https://grok.x.com/*",
+    "https://api.fxtwitter.com/*",
     "https://generativelanguage.googleapis.com/*",
     "https://api.openai.com/*",
     "https://api.deepseek.com/*",
