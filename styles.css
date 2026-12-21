@@ -590,3 +590,6 @@ html[data-xee-theme="dark"] button.xee-panel-close:hover { color: #fff; backgrou
   .xee-ai-panel { width: calc(100vw - 24px); }
   .xee-toast { right: 12px; bottom: 12px; }
 }
+
+.xee-relation-highlight { outline: 2px solid #7a5bc9 !important; outline-offset: -2px; border-radius: 8px; }
+html[data-xee-theme="dark"] .xee-relation-highlight { outline-color: #a58ae8 !important; }

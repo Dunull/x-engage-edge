@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>X Engage Edge</title>
+  <title>X-Engaga-Astrove</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <main class="app-shell">
     <header class="app-header">
       <div class="brand-mark" aria-hidden="true">✦</div>
-      <div class="brand-copy"><h1>X Engage <span>EDGE</span></h1><p>热度 · AI 回复 · 自动互动</p></div>
+      <div class="brand-copy"><h1>X-Engaga <span>ASTROVE</span></h1><p>热度 · AI 回复 · 自动互动</p></div>
       <div class="header-status" id="page-status"><i></i><span>读取中</span></div>
     </header>
 
@@ -31,12 +31,20 @@
       <section class="settings-card overview-automation-card" aria-label="全自动操作">
         <span class="card-title">全自动操作</span>
         <div class="control-row">
-          <div><strong>全自动关注</strong><small>随机裂变浏览蓝 V 账号的关注者列表；X 已限制关注者列表继续加载，因此按条件随机切换蓝 V 账号。仅关注符合条件的个人蓝 V。启用时暂停基础自动关注，仅在当前标签页运行。</small></div>
+          <div><strong>全自动关注</strong><small>随机裂变浏览蓝 V 账号的关注者并关注符合条件的个人蓝 V。</small></div>
           <button class="button button-secondary page-automation-toggle" id="auto-follow-full" type="button" aria-label="当前标签页全自动关注" aria-pressed="false" disabled>启用</button>
         </div>
         <div class="control-row">
-          <div><strong>全自动回复</strong><small>自动读取评论后生成并发送回复，再返回时间线。启用时暂停自动生成回复草稿，只在当前标签页运行。</small></div>
+          <div><strong>全自动回复</strong><small>自动读取评论、生成并发送回复，然后返回时间线。</small></div>
           <button class="button button-secondary page-automation-toggle" id="auto-reply-full" type="button" aria-label="当前标签页全自动回复" aria-pressed="false" disabled>启用</button>
+        </div>
+        <div class="control-row">
+          <div><strong>一键取关非蓝 V</strong><small>取关自己关注列表中的所有非蓝 V 用户。</small></div>
+          <button class="button button-secondary page-automation-toggle" id="unfollow-non-blue" type="button" aria-label="当前标签页一键取关非蓝 V" aria-pressed="false" disabled>启用</button>
+        </div>
+        <div class="control-row">
+          <div><strong>一键回关蓝 V 粉丝</strong><small>回关粉丝列表中的所有蓝 V 用户。</small></div>
+          <button class="button button-secondary page-automation-toggle" id="follow-blue-followers" type="button" aria-label="当前标签页一键回关蓝 V 粉丝" aria-pressed="false" disabled>启用</button>
         </div>
       </section>
       <section class="settings-card overview-shortcuts" aria-label="快捷操作">
@@ -60,8 +68,10 @@
           <div class="overview-status-row"><span>AI 回复草稿</span><strong id="overview-auto-draft">关闭</strong></div>
           <div class="overview-status-row"><span>基础自动关注</span><strong id="overview-auto-follow">关闭</strong></div>
           <div class="overview-status-row"><span>全自动关注</span><strong id="overview-auto-follow-full">关闭</strong></div>
-          <div class="overview-status-row"><span>关注冷却</span><strong id="overview-follow-cooldown">无</strong></div>
           <div class="overview-status-row"><span>全自动回复</span><strong id="overview-auto-reply-full">关闭</strong></div>
+          <div class="overview-status-row"><span>一键取关非蓝 V</span><strong id="overview-unfollow-non-blue">关闭</strong></div>
+          <div class="overview-status-row"><span>一键回关蓝 V 粉丝</span><strong id="overview-follow-blue-followers">关闭</strong></div>
+          <div class="overview-status-row"><span>关注冷却</span><strong id="overview-follow-cooldown">无</strong></div>
           <div class="overview-status-row"><span>本页热度榜</span><strong id="overview-leaderboard">开启</strong></div>
         </div>
       </section>
@@ -81,26 +91,25 @@
     </section>
 
     <section class="tab-panel" id="tab-ai">
-      <div class="section-heading"><div><span class="eyebrow">MODEL & PROMPT</span><h2>AI 回复设置</h2></div><span class="pill-tag">自动保存 · API Key 本地保存</span></div>
-      <label class="field"><span>生成服务</span><select id="ai-provider">
+      <div class="section-heading"><div><span class="eyebrow">MODEL & PROMPT</span><h2>AI 回复设置</h2></div><span class="pill-tag">自动保存 · Key 仅本地</span></div>
+      <label class="field"><span>生成服务</span><small>Grok 使用当前 X 登录态；首次失败可先打开 X 的 Grok 页面。</small><select id="ai-provider">
         <option value="x-grok">X 内置 Grok（登录态）</option>
         <option value="gemini">Google Gemini</option>
         <option value="openai">OpenAI 兼容接口</option>
         <option value="ollama">本地 Ollama</option>
         <option value="pollinations">Pollinations（免 Key）</option>
         <option value="auto">自动回退（Ollama → API → Pollinations）</option>
-      </select><small>Grok 使用当前 X 登录会话；首次失败时可先打开 X 的 Grok 页面后重试。</small></label>
+      </select></label>
       <div class="field-grid">
-        <label class="field"><span>模型</span><input id="ai-model" type="text" placeholder="gemini-3.5-flash-lite"></label>
-        <label class="field"><span>候选数量</span><input id="ai-count" type="number" min="1" max="10" step="1"></label>
+        <label class="field"><span>模型</span><small>留空使用服务商默认模型。</small><input id="ai-model" type="text" placeholder="gemini-3.5-flash-lite"></label>
+        <label class="field"><span>候选数量</span><small>设为 1 时直接生成并填入回复框。</small><input id="ai-count" type="number" min="1" max="10" step="1"></label>
       </div>
-      <label class="field provider-openai"><span>兼容 API Base URL</span><input id="ai-base-url" type="url" placeholder="https://api.openai.com/v1"><small>首次测试自定义域名时，Edge 会询问是否授权访问该 API 主机。</small></label>
-      <div class="field provider-ollama"><label class="field"><span>Ollama API URL</span><input id="ollama-url" type="url" placeholder="http://127.0.0.1:11434/api/generate"></label><label class="field"><span>Ollama 模型</span><input id="ollama-model" type="text" placeholder="qwen2.5:3b"></label></div>
-      <label class="field api-key-field"><span>API Key</span><div class="input-with-action"><input id="ai-key" type="password" autocomplete="off" placeholder="输入新 Key 以设置或替换"><button type="button" id="clear-key" class="text-button">清除</button></div><small id="key-state">未配置。Grok、Ollama 和 Pollinations 不需要此 Key。</small></label>
-      <label class="check-row" id="temporary-chat-field" style="display:none"><input id="temporary-chat" type="checkbox"><span>Grok 使用临时对话</span><small>不写入 Grok 历史记录（如果当前账号支持）</small></label>
-      <label class="check-row" id="follow-post-language-field"><input id="follow-post-language" type="checkbox"><span>按帖子语言回复</span><small>检测帖子被翻译前的原始语言，并让 AI 用相同语言回复（开启后「仅处理中文帖子」不再限制）</small></label>
-      <label class="field"><span>系统提示词</span><textarea id="system-prompt" rows="3" spellcheck="false"></textarea></label>
-      <label class="field"><span>回复模板</span><select id="prompt-template"></select><textarea id="prompt-text" rows="5" spellcheck="false"></textarea><small>使用「[推文内容]」作为帖子正文占位符；Grok 模式下会请求多条候选。</small></label>
+      <label class="field provider-openai"><span>兼容 API Base URL</span><small>首次使用自定义域名时会请求访问授权。</small><input id="ai-base-url" type="url" placeholder="https://api.openai.com/v1"></label>
+      <div class="provider-ollama"><label class="field"><span>Ollama API URL</span><input id="ollama-url" type="url" placeholder="http://127.0.0.1:11434/api/generate"></label><label class="field"><span>Ollama 模型</span><small>本地模型名称。</small><input id="ollama-model" type="text" placeholder="qwen2.5:3b"></label></div>
+      <label class="field api-key-field"><span>API Key</span><small id="key-state">未配置。Grok、Ollama 和 Pollinations 不需要 Key。</small><div class="input-with-action"><input id="ai-key" type="password" autocomplete="off" placeholder="输入新 Key 以设置或替换"><button type="button" id="clear-key" class="text-button">清除</button></div></label>
+      <label class="check-row" id="temporary-chat-field" style="display:none"><input id="temporary-chat" type="checkbox"><span>Grok 使用临时对话</span></label>
+      <label class="field"><span>系统提示词</span><small>定义回复语气与长度，可用 {max} 占位。</small><textarea id="system-prompt" rows="3" spellcheck="false"></textarea></label>
+      <label class="field"><span>回复模板</span><small>用「[推文内容]」作为帖子正文占位符。</small><select id="prompt-template"></select><textarea id="prompt-text" rows="5" spellcheck="false"></textarea></label>
       <div class="button-row ai-actions"><button class="button button-secondary" id="test-ai">测试连接</button></div>
       <div class="test-result" id="test-result" hidden></div>
     </section>
@@ -108,18 +117,19 @@
     <section class="tab-panel" id="tab-automation">
       <div class="section-heading"><div><span class="eyebrow">ACTIONS & LIMITS</span><h2>自动化互动</h2></div></div>
       <div class="settings-card">
-        <div class="control-row"><div><strong>回复时自动点赞</strong><small>打开回复框时，只点赞当前正在回复的帖子或评论；可用 Alt + Shift + L 切换</small></div><label class="switch"><input id="auto-like" type="checkbox" aria-label="回复时自动点赞"><span></span></label></div>
-        <div class="control-row"><div><strong>自动生成回复草稿</strong><small>打开回复框（含评论区回复弹窗）后自动生成一条并填入；不会自动发送；可用 Alt + Shift + R 切换</small></div><label class="switch"><input id="auto-draft" type="checkbox"><span></span></label></div>
-        <div class="control-row"><div><strong>仅处理中文帖子</strong><small>启用自动草稿时，未检测到中文字符的帖子会跳过生成</small></div><label class="switch"><input id="chinese-only" type="checkbox"><span></span></label></div>
+        <div class="control-row"><div><strong>回复时自动点赞</strong><small>只点赞当前回复框对应的帖子或评论。</small></div><label class="switch"><input id="auto-like" type="checkbox" aria-label="回复时自动点赞"><span></span></label></div>
+        <div class="control-row"><div><strong>自动生成回复草稿</strong><small>打开回复框后自动填入一条草稿，不会自动发送。</small></div><label class="switch"><input id="auto-draft" type="checkbox"><span></span></label></div>
+        <div class="control-row"><div><strong>仅处理中文帖子</strong><small>启用自动草稿时跳过非中文帖子；开启「按帖子语言回复」后不再生效。</small></div><label class="switch"><input id="chinese-only" type="checkbox"><span></span></label></div>
+        <div class="control-row"><div><strong>按帖子语言回复</strong><small>用帖子被翻译前的原始语言生成回复。</small></div><label class="switch"><input id="follow-post-language" type="checkbox"><span></span></label></div>
       </div>
       <div class="settings-card">
         <span class="card-title">每日上限</span>
         <div class="field-grid">
-          <label class="field"><span>自动点赞上限</span><input id="daily-like-limit" type="number" min="1" max="2000" step="1"></label>
+          <label class="field"><span>自动点赞上限</span><small>仅约束已启用的自动点赞。</small><input id="daily-like-limit" type="number" min="1" max="2000" step="1"></label>
+          <label class="field"><span>自动回复上限</span><small>仅约束全自动回复发送。</small><input id="daily-reply-limit" type="number" min="1" max="2000" step="1"></label>
         </div>
-        <small>每日限额只在对应自动化开关启用时生效（此处为自动点赞上限）；自动生成的草稿不计入、也不受每日回复限额限制。仅「全自动回复」会自动发送，自动草稿和手动 AI 候选仍需检查后手动发送。</small>
-        <label class="field"><span>自己的 X 用户名（逗号分隔）</span><input id="own-handles" type="text" placeholder="例如：myhandle, secondhandle"></label>
-        <label class="field"><span>屏蔽用户 ID（逗号、分号或换行分隔）</span><textarea id="blocked-user-ids" rows="2" spellcheck="false" placeholder="例如：1234567890, 9876543210"></textarea><small>匹配时跳过全自动回复、自动点赞和自动回复草稿；已启用屏蔽名单但未能读取作者 ID 时，也会跳过这些自动操作。</small></label>
+        <label class="field"><span>自己的 X 用户名</span><small>逗号分隔，用于识别自己的帖子。</small><input id="own-handles" type="text" placeholder="例如：myhandle, secondhandle"></label>
+        <label class="field"><span>屏蔽用户 ID</span><small>逗号、分号或换行分隔；命中时跳过自动化。</small><textarea id="blocked-user-ids" rows="2" spellcheck="false" placeholder="例如：1234567890, 9876543210"></textarea></label>
       </div>
       <div class="settings-card">
         <span class="card-title">处理当前帖子时等待（秒）</span>
@@ -134,10 +144,10 @@
           <label class="field"><span>最短</span><input id="after-reply-like-min" type="number" min="0.01" max="3600" step="any"></label>
           <label class="field"><span>最长</span><input id="after-reply-like-max" type="number" min="0.01" max="3600" step="any"></label>
         </div>
-        <small>启用后仅点赞当前回复框对应的帖子或评论；实际延迟会自动按 ±20% 抖动。</small>
+        <p class="field-hint">实际延迟按 ±20% 随机抖动。</p>
       </div>
       <div class="settings-card">
-        <div class="control-row"><div><strong>随机模拟真人节奏</strong><small>按操作次数或空闲间隔，随机暂停并滚动浏览</small></div><label class="switch"><input id="humanize-actions" type="checkbox"><span></span></label></div>
+        <div class="control-row"><div><strong>随机模拟真人节奏</strong><small>按操作次数或空闲间隔插入随机暂停。</small></div><label class="switch"><input id="humanize-actions" type="checkbox"><span></span></label></div>
         <div class="field-grid four-fields">
           <label class="field"><span>操作次数 最少</span><input id="human-action-min" type="number" min="1" max="50" step="1"></label>
           <label class="field"><span>最多</span><input id="human-action-max" type="number" min="1" max="50" step="1"></label>
@@ -150,37 +160,37 @@
         </div>
       </div>
       <div class="settings-card">
-        <div class="control-row"><div><strong>自动关注</strong><small>只处理当前已显示的用户卡片：蓝 V、粉丝数低于上限、关注数达到粉丝数比例；不自动跳转页面</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
+        <div class="control-row"><div><strong>自动关注</strong><small>只处理当前已显示的用户卡片，不切换页面。</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
         <div class="field-grid">
           <label class="field"><span>粉丝数低于</span><input id="follow-max-followers" type="number" min="1" max="1000000" step="1" placeholder="5000"></label>
           <label class="field"><span>关注数/粉丝数 至少（%）</span><input id="follow-min-ratio" type="number" min="0" max="1000" step="1" placeholder="80"></label>
         </div>
-        <small>默认只关注粉丝数 < 5000、关注数 ≥ 粉丝数 80% 的个人蓝 V 账号；关注数相对粉丝越多，越可能回关。简介含回关/互关关键词（フォロバ、相互、互关、follow back、f4f 等）的账号会优先处理。</small>
-        <label class="field"><span>关注间隔（秒）</span><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="0.25"><small>每次关注后等待此间隔；实际延迟会自动按 ±20% 抖动。</small></label>
+        <p class="field-hint">仅关注个人蓝 V，并过滤明显刷粉或广告简介。</p>
+        <label class="field"><span>关注间隔（秒）</span><small>每次操作后等待，按 ±20% 抖动。</small><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="0.25"></label>
         <div class="follow-cooldown" id="follow-cooldown" role="status" aria-live="polite" hidden>未触发关注冷却。</div>
       </div>
       <div class="test-result" id="automation-feedback" hidden></div>
-      <p class="safety-note">所有设置会自动保存。自动点赞、自动生成草稿、自动关注（仅当前可见且符合条件的蓝 V 用户）、全自动关注和全自动回复默认关闭。手动 AI 按钮与自动草稿只填入草稿；开启「全自动回复」后会自动发送生成的回复。</p>
+      <p class="safety-note">所有设置会自动保存。全自动操作默认关闭，只填入草稿的操作不会自动发送。</p>
     </section>
 
     <section class="tab-panel" id="tab-badges">
       <div class="section-heading"><div><span class="eyebrow">DISPLAY & THEME</span><h2>显示与外观设置</h2></div></div>
       <div class="settings-card">
         <span class="card-title">界面主题</span>
-        <label class="field"><span>颜色模式</span><select id="theme-mode"><option value="system">跟随系统</option><option value="light">亮色模式</option><option value="dark">深色模式</option></select><small>同时影响扩展设置页与 X 上的热榜、AI 面板。</small></label>
+        <label class="field"><span>颜色模式</span><small>同时影响扩展设置页与 X 上的热榜、AI 面板。</small><select id="theme-mode"><option value="system">跟随系统</option><option value="light">亮色模式</option><option value="dark">深色模式</option></select></label>
       </div>
       <div class="settings-card">
         <span class="card-title">界面字号</span>
-        <label class="field"><span>字体大小</span><select id="font-scale"><option value="1">标准（100%）</option><option value="1.1">稍大（110%）</option><option value="1.2">较大（120%）</option><option value="1.3">更大（130%）</option><option value="1.4">最大（140%）</option></select><small>同时调整扩展设置页与 X 上的热度榜、AI 面板文字。</small></label>
+        <label class="field"><span>字体大小</span><small>同时调整扩展设置页与 X 上的面板文字。</small><select id="font-scale"><option value="1">标准（100%）</option><option value="1.1">稍大（110%）</option><option value="1.2">较大（120%）</option><option value="1.3">更大（130%）</option><option value="1.4">最大（140%）</option></select></label>
       </div>
       <div class="settings-card">
         <span class="card-title">本页热度榜</span>
-        <div class="control-row"><div><strong>显示本页热度榜</strong><small>按已加载帖子浏览速度排名，可拖动、收起并调整高度</small></div><label class="switch"><input id="leaderboard-enabled" type="checkbox" aria-label="显示本页热度榜"><span></span></label></div>
+        <div class="control-row"><div><strong>显示本页热度榜</strong><small>按已加载帖子的浏览速度排名，可拖动和收起。</small></div><label class="switch"><input id="leaderboard-enabled" type="checkbox" aria-label="显示本页热度榜"><span></span></label></div>
         <label class="field"><span>显示条数</span><select id="leaderboard-count"><option value="5">5</option><option value="10">10</option><option value="20">20</option></select></label>
       </div>
       <div class="settings-card">
         <span class="card-title">热度徽章</span>
-        <p class="fine-print">按每小时浏览速度显示热度等级；样式与 X Viral Monitor 的徽章保持一致。浏览量缺失时显示「热度待获取」。</p>
+        <p class="field-hint">按每小时浏览速度显示热度等级；浏览量缺失时显示「热度待获取」。</p>
         <div class="field-grid">
           <label class="field"><span>低速阈值（浏览/小时）</span><input id="low-velocity-threshold" type="number" min="0" step="1"></label>
           <label class="field"><span>上升阈值（浏览/小时）</span><input id="trending-threshold" type="number" min="1" step="100"></label>
@@ -190,7 +200,7 @@
       </div>
     </section>
 
-    <footer class="app-footer"><span>X Engage Edge <b>v1.0.0</b></span><span class="settings-save-state" id="settings-save-state" role="status" aria-live="polite">设置已自动保存</span></footer>
+    <footer class="app-footer"><span>X-Engaga-Astrove <b>v1.1.0</b></span><span class="settings-save-state" id="settings-save-state" role="status" aria-live="polite">设置已自动保存</span></footer>
   </main>
   <script src="popup.js"></script>
 </body>

@@ -1,3 +1,5 @@
+const ext = typeof browser !== 'undefined' ? browser : chrome;
+
 const DEFAULTS = {
   trending: 1000,
   viral: 10000,
@@ -23,6 +25,7 @@ const DEFAULTS = {
   autoLike: false,
   autoReplyDraft: false,
   dailyLikeLimit: 100,
+  dailyReplyLimit: 50,
   chineseOnly: true,
   afterReplyLikeWaitMinMs: 2000,
   afterReplyLikeWaitMaxMs: 5000,
@@ -56,7 +59,12 @@ let saveQueue = Promise.resolve();
 let activeSettingsSaves = 0;
 let saveErrorMessage = '';
 let followCooldownUntil = 0;
-let pageAutomationStatus = { autoReplyFull: false, autoFollowFull: false };
+let pageAutomationStatus = {
+  autoReplyFull: false,
+  autoFollowFull: false,
+  unfollowNonBlueV: false,
+  followBlueFollowers: false,
+};
 let pageAutomationTabId = null;
 let pageAutomationAvailable = false;
 const autoSaveTimers = new Map();
@@ -109,10 +117,19 @@ function renderFollowCooldown() {
   }
 }
 
+const PAGE_AUTOMATION_LABELS = {
+  autoFollowFull: '全自动关注',
+  autoReplyFull: '全自动回复',
+  unfollowNonBlueV: '一键取关非蓝 V',
+  followBlueFollowers: '一键回关蓝 V 粉丝',
+};
+
 function updatePageAutomationUi() {
   const controls = [
     ['auto-follow-full', 'autoFollowFull', 'overview-auto-follow-full'],
     ['auto-reply-full', 'autoReplyFull', 'overview-auto-reply-full'],
+    ['unfollow-non-blue', 'unfollowNonBlueV', 'overview-unfollow-non-blue'],
+    ['follow-blue-followers', 'followBlueFollowers', 'overview-follow-blue-followers'],
   ];
   for (const [id, feature, statusId] of controls) {
     const enabled = Boolean(pageAutomationStatus[feature]);
@@ -123,8 +140,8 @@ function updatePageAutomationUi() {
       button.setAttribute('aria-pressed', String(enabled));
       button.disabled = !pageAutomationAvailable || button.dataset.busy === 'true';
       button.title = pageAutomationAvailable
-        ? `${enabled ? '停止' : '启用'}当前标签页的${feature === 'autoFollowFull' ? '全自动关注' : '全自动回复'}`
-        : '请在已加载 X Engage Edge 的 X 页面使用';
+        ? `${enabled ? '停止' : '启用'}当前标签页的${PAGE_AUTOMATION_LABELS[feature] || ''}`
+        : '请在已加载 X-Engaga-Astrove 的 X 页面使用';
     }
     const status = $(statusId);
     if (status) {
@@ -160,7 +177,7 @@ function updateOverviewStatus() {
 }
 
 async function sendMessage(message) {
-  return chrome.runtime.sendMessage(message);
+  return ext.runtime.sendMessage(message);
 }
 
 function activateTab(name) {
@@ -177,7 +194,7 @@ function setHeaderStatus(state, label) {
 }
 
 async function activeTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
   return tab || null;
 }
 
@@ -190,18 +207,25 @@ let pageAutomationRefreshSeq = 0;
 async function refreshPageAutomationStatus(tab = null) {
   const target = tab || await activeTab();
   const refreshId = ++pageAutomationRefreshSeq;
-  pageAutomationStatus = { autoReplyFull: false, autoFollowFull: false };
+  pageAutomationStatus = {
+    autoReplyFull: false,
+    autoFollowFull: false,
+    unfollowNonBlueV: false,
+    followBlueFollowers: false,
+  };
   pageAutomationAvailable = false;
   pageAutomationTabId = isXPage(target) ? target.id : null;
   updatePageAutomationUi();
   if (!pageAutomationTabId) return pageAutomationStatus;
   try {
-    const response = await chrome.tabs.sendMessage(target.id, { type: 'XEE_PAGE_AUTOMATION_GET' });
+    const response = await ext.tabs.sendMessage(target.id, { type: 'XEE_PAGE_AUTOMATION_GET' });
     if (refreshId !== pageAutomationRefreshSeq) return pageAutomationStatus;
     if (!response?.ok) throw new Error(response?.error || '无法读取本页自动化状态');
     pageAutomationStatus = {
       autoReplyFull: response.status?.autoReplyFull === true,
       autoFollowFull: response.status?.autoFollowFull === true,
+      unfollowNonBlueV: response.status?.unfollowNonBlueV === true,
+      followBlueFollowers: response.status?.followBlueFollowers === true,
     };
     pageAutomationAvailable = true;
   } catch (_) {
@@ -256,6 +280,7 @@ function fillForm() {
   setValue('auto-draft', settings.autoReplyDraft);
   setValue('chinese-only', settings.chineseOnly);
   setValue('daily-like-limit', settings.dailyLikeLimit);
+  setValue('daily-reply-limit', settings.dailyReplyLimit);
   setValue('own-handles', settings.ownHandles);
   setValue('blocked-user-ids', settings.blockedUserIds);
   setDurationValue('enter-min', settings.enterPostWaitMinMs, 1000);
@@ -284,6 +309,7 @@ function fillForm() {
   updateKeyState();
   renderTemplatePicker();
   updateProviderFields();
+  syncLanguageOptionState();
   updateOverviewStatus();
   settingsLoaded = true;
   updateSaveIndicator();
@@ -320,6 +346,16 @@ $('ai-provider').addEventListener('change', () => {
   if (new Set(Object.values(modelDefaults)).has($('ai-model').value.trim())) $('ai-model').value = modelDefaults[$('ai-provider').value] || '';
   updateProviderFields();
 });
+// 开启「按帖子语言回复」后，「仅处理中文帖子」不再生效，这里同步禁用其开关。
+function syncLanguageOptionState() {
+  const follow = $('follow-post-language');
+  const chinese = $('chinese-only');
+  if (!follow || !chinese) return;
+  const override = follow.checked;
+  chinese.disabled = override;
+  chinese.closest('.control-row')?.classList.toggle('is-muted', override);
+}
+
 function updateProviderFields() {
   const provider = $('ai-provider').value;
   document.querySelectorAll('.provider-openai').forEach((node) => { node.style.display = provider === 'openai' || provider === 'auto' ? 'flex' : 'none'; });
@@ -361,7 +397,7 @@ async function ensureOptionalHostPermission(provider, baseUrl, ollamaUrl) {
   }
   if (!origins.length) return true;
   // Call request directly from the save/test click handler so Edge retains the user gesture.
-  return chrome.permissions.request({ origins });
+  return ext.permissions.request({ origins });
 }
 
 function buildAiPatch() {
@@ -461,7 +497,7 @@ $('test-ai').addEventListener('click', async () => {
       if (!tab?.id || !/^https:\/\/(?:www\.)?(?:x\.com|pro\.x\.com)\//i.test(tab.url || '')) {
         throw new Error('请先在当前标签页打开 X，再测试内置 Grok。');
       }
-      result = await chrome.tabs.sendMessage(tab.id, { type: 'XEE_POPUP_TEST_GROK', requestId: `popup-${Date.now()}` });
+      result = await ext.tabs.sendMessage(tab.id, { type: 'XEE_POPUP_TEST_GROK', requestId: `popup-${Date.now()}` });
     } else {
       result = await sendMessage({ type: 'XEE_TEST_AI' });
     }
@@ -488,6 +524,7 @@ function buildAutomationPatch() {
     autoReplyDraft: $('auto-draft').checked,
     chineseOnly: $('chinese-only').checked,
     dailyLikeLimit: Math.max(1, Math.min(2000, number('daily-like-limit', 100))),
+    dailyReplyLimit: Math.max(1, Math.min(2000, number('daily-reply-limit', 50))),
     ownHandles: $('own-handles').value.trim(),
     blockedUserIds: $('blocked-user-ids').value.trim(),
     enterPostWaitMinMs: seconds('enter-min', 8000),
@@ -607,6 +644,12 @@ function onSettingChanged(id, group, immediate) {
     settings.uiFontScale = normalizedFontScale($('font-scale').value);
     applyPopupFontScale(settings.uiFontScale);
   }
+  if (id === 'follow-post-language') {
+    syncLanguageOptionState();
+    // 「按帖子语言回复」在 AI 分组、其禁用项在自动化分组，两处需要一起保存。
+    scheduleAutoSave('automation', true);
+    return;
+  }
   if (id === 'ai-key') {
     pendingClearKey = !$('ai-key').value.trim() && Boolean(settings.aiApiKey);
     updateKeyState();
@@ -616,7 +659,7 @@ function onSettingChanged(id, group, immediate) {
 
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat', 'follow-post-language'],
-  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-min-ratio', 'follow-interval'],
+  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'daily-reply-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-min-ratio', 'follow-interval'],
   display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'badge-style'],
 };
 
@@ -630,8 +673,10 @@ for (const [group, ids] of Object.entries(AUTO_SAVE_GROUPS)) {
   }
 }
 
+const PAGE_AUTOMATION_LIST_FEATURES = new Set(['unfollowNonBlueV', 'followBlueFollowers']);
+
 async function togglePageAutomation(feature, button) {
-  const label = feature === 'autoFollowFull' ? '全自动关注' : '全自动回复';
+  const label = PAGE_AUTOMATION_LABELS[feature] || '全自动操作';
   if (!button || button.disabled) return;
   button.dataset.busy = 'true';
   updatePageAutomationUi();
@@ -640,16 +685,22 @@ async function togglePageAutomation(feature, button) {
     if (!isXPage(tab) || !tab.id) throw new Error('请先在当前标签页打开 X。');
     await refreshPageAutomationStatus(tab);
     if (!pageAutomationAvailable) throw new Error('当前 X 页面尚未就绪，请刷新页面后重试。');
-    const response = await chrome.tabs.sendMessage(tab.id, { type: 'XEE_PAGE_AUTOMATION_TOGGLE', feature });
+    const response = await ext.tabs.sendMessage(tab.id, { type: 'XEE_PAGE_AUTOMATION_TOGGLE', feature });
     if (!response?.ok) throw new Error(response?.error || `${label}操作失败。`);
     if (pageAutomationTabId === tab.id) {
       pageAutomationStatus = {
         autoReplyFull: response.status?.autoReplyFull === true,
         autoFollowFull: response.status?.autoFollowFull === true,
+        unfollowNonBlueV: response.status?.unfollowNonBlueV === true,
+        followBlueFollowers: response.status?.followBlueFollowers === true,
       };
       pageAutomationAvailable = true;
       updatePageAutomationUi();
-      showOverviewFeedback(`${label}已在当前标签页${pageAutomationStatus[feature] ? '启用' : '停止'}。`, 'success');
+      const action = pageAutomationStatus[feature] ? '启用' : '停止';
+      const hint = pageAutomationStatus[feature] && PAGE_AUTOMATION_LIST_FEATURES.has(feature)
+        ? '，请保持 X 页面打开'
+        : '';
+      showOverviewFeedback(`${label}已在当前标签页${action}${hint}。`, 'success');
     }
   } catch (error) {
     showOverviewFeedback(error?.message || `${label}操作失败。`, 'error');
@@ -659,7 +710,12 @@ async function togglePageAutomation(feature, button) {
   }
 }
 
-for (const [id, feature] of [['auto-follow-full', 'autoFollowFull'], ['auto-reply-full', 'autoReplyFull']]) {
+for (const [id, feature] of [
+  ['auto-follow-full', 'autoFollowFull'],
+  ['auto-reply-full', 'autoReplyFull'],
+  ['unfollow-non-blue', 'unfollowNonBlueV'],
+  ['follow-blue-followers', 'followBlueFollowers'],
+]) {
   $(id).addEventListener('click', (event) => void togglePageAutomation(feature, event.currentTarget));
 }
 
@@ -691,14 +747,14 @@ setInterval(() => {
   if (!document.hidden) void refreshStatus();
 }, 15000);
 setInterval(renderFollowCooldown, 1000);
-chrome.storage?.onChanged?.addListener((changes, area) => {
+ext.storage?.onChanged?.addListener((changes, area) => {
   if (area !== 'local' || !changes.followCooldownUntil) return;
   followCooldownUntil = Number(changes.followCooldownUntil.newValue) || 0;
   renderFollowCooldown();
 });
 
 $('open-x').addEventListener('click', async () => {
-  await chrome.tabs.create({ url: 'https://x.com/home' });
+  await ext.tabs.create({ url: 'https://x.com/home' });
   window.close();
 });
 $('run-current').addEventListener('click', async () => {
@@ -708,7 +764,7 @@ $('run-current').addEventListener('click', async () => {
       showOverviewFeedback('请先打开 X 时间线，再处理当前帖子。', 'error');
       return;
     }
-    await chrome.tabs.sendMessage(tab.id, { type: 'XEE_COMMAND', command: 'run-active-post' });
+    await ext.tabs.sendMessage(tab.id, { type: 'XEE_COMMAND', command: 'run-active-post' });
     showOverviewFeedback('已发送处理指令；回复内容只会写入草稿。', 'success');
   } catch (e) { showOverviewFeedback(e.message || '无法连接 X 页面', 'error'); }
 });
@@ -718,7 +774,7 @@ $('view-logs').addEventListener('click', async () => {
   panel.hidden = !panel.hidden;
   if (panel.hidden) return;
   try {
-    const { logs = [] } = await chrome.storage.local.get(['logs']);
+    const { logs = [] } = await ext.storage.local.get(['logs']);
     $('logs-content').textContent = logs.length ? logs.join('\n') : '暂无日志';
   } catch (_) { $('logs-content').textContent = '读取日志失败'; }
 });
