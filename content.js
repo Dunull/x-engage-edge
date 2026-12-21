@@ -24,6 +24,7 @@
     ],
     aiSelectedPromptId: 'default',
     aiTemporaryChat: true,
+    aiFollowPostLanguage: false,
     aiReplyCount: 5,
     maxChars: 15,
     uiFontScale: 1.2,
@@ -95,6 +96,7 @@
   let followAutomationStatusNotice = '';
   let followAutomationStatusNoticeUntil = 0;
   const unverifiedFollowSkipLogged = new Set();
+  const recentCreatedTweetIds = new Map();
 
   function bridgeSend(type, payload = {}) {
     try { window.postMessage({ __xee: true, type, ...payload }, '*'); } catch (_) {}
@@ -319,13 +321,14 @@
       replyToTweetId: String(data.replyToTweetId || old.replyToTweetId || ''),
       replyToScreenName: String(data.replyToScreenName || old.replyToScreenName || ''),
       conversationId: String(data.conversationId || old.conversationId || ''),
+      lang: String(data.lang || old.lang || ''),
       likes: data.likes ?? old.likes ?? 0,
       retweets: data.retweets ?? old.retweets ?? 0,
       replies: data.replies ?? old.replies ?? 0,
       bookmarks: data.bookmarks ?? old.bookmarks ?? 0,
     };
     const changed = !tweetDataStore.has(id)
-      || ['views', 'createdAt', 'likes', 'retweets', 'replies', 'bookmarks', 'text', 'screenName', 'userId', 'replyToTweetId', 'replyToScreenName', 'conversationId']
+      || ['views', 'createdAt', 'likes', 'retweets', 'replies', 'bookmarks', 'text', 'screenName', 'userId', 'replyToTweetId', 'replyToScreenName', 'conversationId', 'lang']
         .some((key) => next[key] !== old[key]);
     if (!changed) return false;
     tweetDataStore.set(id, next);
@@ -384,6 +387,7 @@
       replyToTweetId: String(legacy.in_reply_to_status_id_str || legacy.in_reply_to_status_id || tweet.in_reply_to_status_id_str || ''),
       replyToScreenName: String(legacy.in_reply_to_screen_name || tweet.in_reply_to_screen_name || ''),
       conversationId: String(legacy.conversation_id_str || legacy.conversation_id || tweet.conversation_id_str || tweet.conversation_id || ''),
+      lang: String(legacy.lang || tweet.lang || ''),
       views,
       likes: parseMetric(counts?.favorite_count ?? legacy.favorite_count) ?? 0,
       retweets: parseMetric(counts?.retweet_count ?? legacy.retweet_count) ?? 0,
@@ -395,7 +399,20 @@
     };
   }
 
-  function walkGraphql(value) {
+  function noteCreatedTweet(data) {
+    if (!data?.id) return;
+    recentCreatedTweetIds.set(String(data.id), { ...data, notedAt: Date.now() });
+    while (recentCreatedTweetIds.size > 80) {
+      const oldest = recentCreatedTweetIds.keys().next().value;
+      recentCreatedTweetIds.delete(oldest);
+    }
+    const cutoff = Date.now() - 10 * 60000;
+    for (const [id, item] of recentCreatedTweetIds) {
+      if (Number(item?.notedAt) < cutoff) recentCreatedTweetIds.delete(id);
+    }
+  }
+
+  function walkGraphql(value, collected = null) {
     const stack = [value];
     const seen = new WeakSet();
     const changedIds = new Set();
@@ -411,6 +428,7 @@
       const data = extractTweetData(node);
       if (data) {
         if (storeTweetData(data)) changedIds.add(data.id);
+        if (collected) collected.push(data);
         // A tweet's author, media and entity graph is large and cannot contain
         // more timeline tweets. Only descend into quote/retweet result fields.
         for (const key of ['quoted_status_result', 'quoted_tweet_results', 'retweeted_status_result', 'retweeted_tweet_results']) {
@@ -679,7 +697,15 @@
         const copy = response?.clone?.();
         const jsonPromise = copy ? copy.json() : response?.json ? Promise.resolve(response.json()) : Promise.resolve(null);
         jsonPromise.then((payload) => {
-          if (isTweetResponse) walkGraphql(payload);
+          if (isTweetResponse) {
+            const isCreateTweet = /\/(?:CreateTweet|CreateNoteTweet)(?:[/?#]|$)/i.test(String(url || ''));
+            const collected = isCreateTweet ? [] : null;
+            walkGraphql(payload, collected);
+            if (collected) {
+              for (const item of collected) noteCreatedTweet(item);
+              scheduleRenderForTweetIds(collected.map((item) => item.id));
+            }
+          }
           if (!relatedToFollow) return;
           const signal = rateLimitSignalFromPayload(payload);
           if (signal) noteFollowRateLimit(signal, context);
@@ -1124,7 +1150,15 @@
       if (dialogStatusIds.includes(articleId) || article.closest('[role="dialog"]') === dialog) return true;
       const dialogLabel = `${dialog.getAttribute('aria-label') || ''} ${dialog.getAttribute('data-testid') || ''}`;
       const containsReplyForm = Array.from(dialog.querySelectorAll('form')).some((form) => form.contains(editor));
-      return Boolean(recentReplyTarget && (containsReplyForm || /reply|回复|回应|回答/i.test(dialogLabel)));
+      if (recentReplyTarget && (containsReplyForm || /reply|回复|回应|回答/i.test(dialogLabel))) return true;
+      // Comment-reply modal: X renders the comment being replied to as the
+      // only/first article inside the dialog. Bind a single-article dialog to
+      // that article even if the trusted click predates the 30s window.
+      if (containsReplyForm && dialogArticles.length) {
+        const onlyArticle = dialogArticles[0];
+        if (onlyArticle === article || getTweetId(onlyArticle) === articleId) return true;
+      }
+      return false;
     }
 
     const statusId = location.pathname.match(/\/status\/(\d+)/)?.[1] || '';
@@ -1333,9 +1367,12 @@
     return child?.parentElement === host ? child : null;
   }
 
-  function injectAiButton(article) {
-    const editor = findReplyComposerForArticle(article);
+  function injectAiButton(article, editorOverride = null) {
+    const editor = editorOverride?.isConnected && editorVisible(editorOverride)
+      ? editorOverride
+      : findReplyComposerForArticle(article);
     if (!editor) return;
+    rememberOwnHandleFromEditor(editor);
     const composerRoot = findReplyComposerRoot(editor);
     if (!composerRoot) return;
     if (isOwnPost(article)) {
@@ -1397,11 +1434,10 @@
       composerAiScheduled = false;
       for (const editor of document.querySelectorAll(REPLY_EDITOR_SELECTOR)) {
         if (!editorVisible(editor)) continue;
+        rememberOwnHandleFromEditor(editor);
         const article = findReplyArticleForEditor(editor);
-        if (article) {
-          injectAiButton(article);
-          handleReplyComposerOpened(article, editor);
-        }
+        if (article) injectAiButton(article, editor);
+        if (article) handleReplyComposerOpened(article, editor);
       }
     }, 120);
   }
@@ -1823,6 +1859,159 @@
     return String(node?.innerText || node?.textContent || '').trim();
   }
 
+  const POST_LANGUAGE_CATALOG = [
+    { code: 'zh', name: '中文', aliases: ['zh', 'zh-cn', 'zh-tw', 'zh-hans', 'zh-hant', 'chinese', '中文', '简体中文', '簡體中文', '繁体中文', '繁體中文', '汉语', '漢語', '普通话', '國語', '国语', '中国語', '中國語', '중국어'] },
+    { code: 'en', name: '英语', nativeName: 'English', aliases: ['en', 'en-us', 'en-gb', 'english', '英语', '英文', '英語', '영어'] },
+    { code: 'ja', name: '日语', nativeName: '日本語', aliases: ['ja', 'ja-jp', 'japanese', '日语', '日文', '日語', '日本語', '일본어'] },
+    { code: 'ko', name: '韩语', nativeName: '한국어', aliases: ['ko', 'ko-kr', 'korean', '韩语', '韩文', '韓語', '韓文', '한국어', '朝鮮語'] },
+    { code: 'fr', name: '法语', nativeName: 'Français', aliases: ['fr', 'fr-fr', 'french', '法语', '法文', '法語', 'français', 'francais', 'フランス語', '프랑스어'] },
+    { code: 'de', name: '德语', nativeName: 'Deutsch', aliases: ['de', 'de-de', 'german', '德语', '德文', '德語', 'deutsch', 'deutschen', 'ドイツ語', '독일어'] },
+    { code: 'es', name: '西班牙语', nativeName: 'Español', aliases: ['es', 'es-es', 'spanish', '西班牙语', '西班牙語', '西班牙文', 'español', 'espanol', 'スペイン語', '스페인어'] },
+    { code: 'pt', name: '葡萄牙语', nativeName: 'Português', aliases: ['pt', 'pt-br', 'portuguese', '葡萄牙语', '葡萄牙語', 'português', 'portugues', 'ポルトガル語', '포르투갈어'] },
+    { code: 'it', name: '意大利语', nativeName: 'Italiano', aliases: ['it', 'italian', '意大利语', '意大利語', 'italiano', 'イタリア語', '이탈리아어'] },
+    { code: 'ru', name: '俄语', nativeName: 'Русский', aliases: ['ru', 'russian', '俄语', '俄文', '俄語', 'русский', 'русского', 'ロシア語', '러시아어'] },
+    { code: 'ar', name: '阿拉伯语', nativeName: 'العربية', aliases: ['ar', 'arabic', '阿拉伯语', '阿拉伯語', 'العربية', 'アラビア語', '아랍어'] },
+    { code: 'th', name: '泰语', nativeName: 'ไทย', aliases: ['th', 'thai', '泰语', '泰語', 'ไทย', 'タイ語', '태국어'] },
+    { code: 'vi', name: '越南语', nativeName: 'Tiếng Việt', aliases: ['vi', 'vietnamese', '越南语', '越南語', 'tiếng việt', 'tieng viet', 'ベトナム語', '베트남어'] },
+    { code: 'id', name: '印尼语', nativeName: 'Bahasa Indonesia', aliases: ['id', 'indonesian', '印尼语', '印尼語', '印度尼西亚语', 'bahasa indonesia', 'インドネシア語', '인도네시아어'] },
+    { code: 'ms', name: '马来语', nativeName: 'Bahasa Melayu', aliases: ['ms', 'malay', '马来语', '馬來語', 'bahasa melayu', 'マレー語', '말레이어'] },
+    { code: 'tr', name: '土耳其语', nativeName: 'Türkçe', aliases: ['tr', 'turkish', '土耳其语', '土耳其語', 'türkçe', 'turkce', 'トルコ語', '터키어'] },
+    { code: 'nl', name: '荷兰语', nativeName: 'Nederlands', aliases: ['nl', 'dutch', '荷兰语', '荷蘭語', 'nederlands', 'オランダ語', '네덜란드어'] },
+    { code: 'pl', name: '波兰语', nativeName: 'Polski', aliases: ['pl', 'polish', '波兰语', '波蘭語', 'polski', 'ポーランド語', '폴란드어'] },
+    { code: 'hi', name: '印地语', nativeName: 'हिन्दी', aliases: ['hi', 'hindi', '印地语', '印地語', 'हिन्दी', 'ヒンディー語', '힌디어'] },
+    { code: 'sv', name: '瑞典语', nativeName: 'Svenska', aliases: ['sv', 'swedish', '瑞典语', '瑞典語', 'svenska', 'スウェーデン語', '스웨덴어'] },
+    { code: 'uk', name: '乌克兰语', nativeName: 'Українська', aliases: ['uk', 'ukrainian', '乌克兰语', '烏克蘭語', 'українська', 'ウクライナ語', '우크라이나어'] },
+    { code: 'he', name: '希伯来语', nativeName: 'עברית', aliases: ['he', 'iw', 'hebrew', '希伯来语', '希伯來語', 'עברית', 'ヘブライ語', '히브리어'] },
+    { code: 'el', name: '希腊语', nativeName: 'Ελληνικά', aliases: ['el', 'greek', '希腊语', '希臘語', 'ελληνικά', 'ギリシャ語', '그리스어'] },
+    { code: 'cs', name: '捷克语', nativeName: 'Čeština', aliases: ['cs', 'czech', '捷克语', '捷克語', 'čeština', 'cestina', 'チェコ語', '체코어'] },
+    { code: 'fil', name: '菲律宾语', nativeName: 'Filipino', aliases: ['fil', 'tl', 'filipino', 'tagalog', '菲律宾语', '菲律賓語', 'フィリピン語', '필리핀어'] },
+  ];
+
+  function normalizeLanguageName(raw) {
+    return String(raw || '').normalize('NFKC').trim().toLocaleLowerCase()
+      .replace(/^(?:the|le|la|les|l['’]|el|los|las|der|die|das|dem|den|des)\s+/u, '')
+      .replace(/[.。!！?？,，;；:：]+$/u, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function languageInfoFromName(raw) {
+    const value = normalizeLanguageName(raw);
+    if (!value) return null;
+    const exact = POST_LANGUAGE_CATALOG.find((entry) => entry.aliases
+      .some((alias) => alias.toLocaleLowerCase() === value));
+    if (exact) return exact;
+    // Inflected forms (e.g. Russian "русского" vs "русский", German
+    // "Deutschen" vs "Deutsch") still identify the language when an alias is a
+    // long prefix of the captured label.
+    const candidates = [];
+    for (const entry of POST_LANGUAGE_CATALOG) {
+      for (const alias of entry.aliases) {
+        const lower = alias.toLocaleLowerCase();
+        if (lower.length < 4) continue;
+        if (value.startsWith(lower) || lower.startsWith(value)) candidates.push({ entry, score: lower.length });
+      }
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    if (candidates.length && candidates[0].score >= 4) return candidates[0].entry;
+    return null;
+  }
+
+  function lookUpLanguageByCode(raw) {
+    const value = String(raw || '').normalize('NFKC').trim().toLocaleLowerCase();
+    if (!value) return null;
+    const primary = value.split(/[-_]/)[0];
+    return POST_LANGUAGE_CATALOG.find((entry) => entry.code === primary) || null;
+  }
+
+  function detectTranslationIndicator(article) {
+    if (!article?.querySelectorAll) return null;
+    const patterns = [
+      /^翻译自\s*(.+)$/u,
+      /^翻譯自\s*(.+)$/u,
+      /^translated from\s+(.+)$/iu,
+      /^(.+)\s*から翻訳$/u,
+      /^(.+?)에서\s*번역$/u,
+      /^tradu(?:cido|dução)\s+do\s+(.+)$/iu,
+      /^traduit de l['’]?\s*(.+)$/iu,
+      /^übersetzt aus\s+(.+)$/iu,
+      /^traducido del\s+(.+)$/iu,
+      /^переведено с\s+(.+)$/iu,
+      /^ترجم من\s*(.+)$/u,
+    ];
+    const seenTexts = new Set();
+    const candidates = article.querySelectorAll('span, div, button, a');
+    for (const node of candidates) {
+      // Ignore translation labels rendered for nested quoted/comment articles
+      // and the post body itself (a translated post can mention "翻译自").
+      const owner = node.closest('article[data-testid="tweet"], article');
+      if (owner && owner !== article) continue;
+      if (node.closest('[data-testid="tweetText"]')) continue;
+      const text = String(node.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!text || text.length > 60 || seenTexts.has(text)) continue;
+      seenTexts.add(text);
+      for (const pattern of patterns) {
+        const match = text.match(pattern);
+        if (!match) continue;
+        const info = languageInfoFromName(match[1]);
+        if (info) return { ...info, indicator: text };
+      }
+    }
+    return null;
+  }
+
+  function detectPostLanguage(article) {
+    if (!article) return null;
+    const translated = detectTranslationIndicator(article);
+    if (translated) return { ...translated, source: 'translation' };
+    const textNode = ownNodes(article, '[data-testid="tweetText"]')[0] || ownNodes(article, 'div[dir="auto"][lang]')[0];
+    const langAttr = String(textNode?.getAttribute?.('lang') || '').trim();
+    const byAttr = lookUpLanguageByCode(langAttr);
+    if (byAttr) return { ...byAttr, source: 'lang-attribute' };
+    const data = tweetDataStore.get(String(getTweetId(article) || ''));
+    const rawLang = String(data?.lang || '').trim();
+    if (rawLang) {
+      const info = lookUpLanguageByCode(rawLang);
+      if (info) return { ...info, source: 'tweet-data' };
+    }
+    const text = getPostText(article);
+    if (/[\u3040-\u30ff]/.test(text)) return { code: 'ja', name: '日语', nativeName: '日本語', source: 'heuristic' };
+    if (/[\uac00-\ud7af]/.test(text)) return { code: 'ko', name: '韩语', nativeName: '한국어', source: 'heuristic' };
+    if (/[\u4e00-\u9fff]/.test(text)) return { code: 'zh', name: '中文', source: 'heuristic' };
+    if (/[A-Za-z]{2,}/.test(text)) {
+      // Latin script without kana/hangul/CJK; treat as English unless common
+      // diacritics indicate another listed language.
+      if (/[\u00c0-\u024f]/.test(text)) {
+        for (const code of ['fr', 'de', 'es', 'pt', 'it', 'vi', 'tr', 'pl', 'cs']) {
+          const info = lookUpLanguageByCode(code);
+          if (!info) continue;
+          const sample = text.toLocaleLowerCase();
+          if (new RegExp(`[${({
+            fr: 'éèêàçùœâîôûë',
+            de: 'äöüß',
+            es: 'ñ¿¡',
+            pt: 'ãõç',
+            it: 'àèéìòù',
+            vi: 'ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ',
+            tr: 'ğışİ',
+            pl: 'ąćęłńóśźż',
+            cs: 'čďěňřšťůž',
+          })[code]}]`).test(sample)) return { ...info, source: 'heuristic' };
+        }
+      }
+      const en = lookUpLanguageByCode('en');
+      if (en) return { ...en, source: 'heuristic' };
+    }
+    return null;
+  }
+
+  function replyLanguageInstruction(language) {
+    if (!language?.code) return '';
+    if (language.code === 'zh') return '请使用与帖子相同的语言（简体中文）回复。';
+    const label = language.nativeName ? `${language.name} / ${language.nativeName}` : language.name;
+    return `请使用与帖子相同的语言（${label}）回复，不要使用其他语言。`;
+  }
+
   function getTemplateText(template, requestedCount = settings.aiReplyCount) {
     const prompt = String(template?.prompt || '为该推文生成{count}条自然评论，每条放在代码块中。');
     const count = Math.max(1, Math.min(10, Number(requestedCount) || 5));
@@ -1831,9 +2020,20 @@
       .replaceAll('{max}', String(Number(settings.maxChars) || 15));
   }
 
-  function getAiSystemPrompt() {
-    return String(settings.aiSysPrompt || SETTINGS_DEFAULTS.aiSysPrompt)
+  function getAiSystemPrompt(language = null) {
+    let base = String(settings.aiSysPrompt || SETTINGS_DEFAULTS.aiSysPrompt)
       .replaceAll('{max}', String(Number(settings.maxChars) || 15));
+    const instruction = settings.aiFollowPostLanguage ? replyLanguageInstruction(language) : '';
+    if (!instruction) return base;
+    if (language?.code && language.code !== 'zh') {
+      // The default system prompt explicitly asks for Simplified Chinese.
+      // Replace only that target-language request so the follow-post-language
+      // instruction does not conflict with it.
+      base = base
+        .replace(/用简体中文|用中文/gu, '用与帖子相同的语言')
+        .replace(/简体中文|繁體中文|繁体中文/gu, '与帖子相同的语言');
+    }
+    return `${base}\n\n${instruction}`;
   }
 
   function getTemplatePrompt(template, postText, requestedCount = settings.aiReplyCount) {
@@ -1842,28 +2042,58 @@
     return prompt.includes(marker) ? prompt.split(marker).join(postText) : `${prompt}\n\n帖子内容：${postText}`;
   }
 
+  const WRAPPING_QUOTE_PAIRS = [
+    ['"', '"'], ["'", "'"], ['`', '`'],
+    ['“', '”'], ['‘', '’'], ['「', '」'], ['『', '』'],
+    ['《', '》'], ['«', '»'], ['＂', '＂'], ['＇', '＇'],
+  ];
+
+  function stripWrappingQuotes(value) {
+    let text = String(value ?? '').trim();
+    // Models frequently return candidates such as "'好主意'" or "“不错”"
+    // even when the prompt asks for plain text; strip only a matching outer
+    // pair so internal apostrophes (I'm / don't) stay intact.
+    for (let depth = 0; depth < 3; depth += 1) {
+      const pair = WRAPPING_QUOTE_PAIRS.find(([open, close]) => (
+        text.length >= 2 && text.startsWith(open) && text.endsWith(close)
+        && !(open === close && text.length === 2)
+      ));
+      if (!pair) break;
+      const inner = text.slice(pair[0].length, text.length - pair[1].length).trim();
+      if (!inner) break;
+      text = inner;
+    }
+    return text.trim();
+  }
+
+  function normalizeGeneratedCandidates(list) {
+    return Array.from(new Set((list || [])
+      .map((item) => stripWrappingQuotes(item))
+      .filter(Boolean))).slice(0, 10);
+  }
+
   function parseCandidates(rawText) {
     const text = String(rawText || '').trim();
     if (!text) return [];
     if (window.__xeeGrok?.extractComments) {
       const parsed = window.__xeeGrok.extractComments(text);
-      if (parsed?.length) return Array.from(new Set(parsed.map((v) => String(v).trim()).filter(Boolean))).slice(0, 10);
+      if (parsed?.length) return normalizeGeneratedCandidates(parsed);
     }
     const blocks = [];
     const re = /```(?:[\w-]+)?\s*([\s\S]*?)```/g;
     let match;
     while ((match = re.exec(text))) {
-      const candidate = match[1].trim();
+      const candidate = stripWrappingQuotes(match[1]);
       if (candidate) blocks.push(candidate);
     }
     let values = blocks;
     if (!values.length) {
       const lines = text.split(/\n+/).map((line) => line.trim())
-        .map((line) => line.replace(/^\s*(?:\d+[.)、]|[-*•])\s*/, '').replace(/^['"“”「」]+|['"“”「」]+$/g, '').trim())
+        .map((line) => stripWrappingQuotes(line.replace(/^\s*(?:\d+[.)、]|[-*•])\s*/, '')))
         .filter((line) => line.length >= 2 && line.length <= 1000);
-      values = lines.length > 1 ? lines : (text.length <= 1000 ? [text] : []);
+      values = lines.length > 1 ? lines : (text.length <= 1000 ? [stripWrappingQuotes(text)] : []);
     }
-    return Array.from(new Set(values.map((v) => String(v).trim()).filter(Boolean))).slice(0, 10);
+    return normalizeGeneratedCandidates(values);
   }
 
   async function generateCandidates(article, template, requestedCount = settings.aiReplyCount, { postTextOverride = '' } = {}) {
@@ -1871,21 +2101,22 @@
     const postText = String(postTextOverride || getPostText(article)).trim();
     if (!postText) throw new Error('没有读取到帖子正文。');
     const count = Math.max(1, Math.min(10, Number(requestedCount) || 5));
+    const language = settings.aiFollowPostLanguage ? detectPostLanguage(article) : null;
     if (settings.aiProvider === 'x-grok') {
       if (!window.__xeeGrok?.generate) throw new Error('Grok 模块未加载，请刷新 X 页面后重试。');
       const templatePrompt = getTemplateText(template || selectedTemplate(), count);
-      const grokPrompt = `${getAiSystemPrompt()}\n\n${templatePrompt}`;
+      const grokPrompt = `${getAiSystemPrompt(language)}\n\n${templatePrompt}`;
       const grokCandidates = await window.__xeeGrok.generate({
         tweetText: postText,
         promptTemplate: grokPrompt,
         temporaryChat: settings.aiTemporaryChat !== false,
       });
-      const limited = Array.from(grokCandidates || []).slice(0, count);
+      const limited = normalizeGeneratedCandidates(grokCandidates).slice(0, count);
       bridgeSend('XEE_AI_TRACE', { stage: 'response', name: 'X 内置 Grok', text: limited.join('\n\n') });
       return limited;
     }
     const userPrompt = getTemplatePrompt(template, postText, count);
-    const systemPrompt = getAiSystemPrompt();
+    const systemPrompt = getAiSystemPrompt(language);
     const response = await requestBridge('XEE_AI_GENERATE', {
       payload: { sys: systemPrompt, usr: userPrompt },
     }, 60000);
@@ -2286,8 +2517,9 @@
       }
     }
     if (!editor) throw new Error('X 回复框打开超时。');
-    const insertedEditor = await insertReplyTextReliably(article, text, editor);
-    if (!insertedEditor || !replyEditorMatches(insertedEditor, text)) {
+    const cleaned = stripWrappingQuotes(text);
+    const insertedEditor = await insertReplyTextReliably(article, cleaned, editor);
+    if (!insertedEditor || !replyEditorMatches(insertedEditor, cleaned)) {
       throw new Error('X 回复框未接收候选内容，请手动粘贴后发送。');
     }
     insertedEditor.focus();
@@ -2398,7 +2630,8 @@
       if (!panel.isConnected) return;
       if (!candidates?.length) throw new Error('没有生成可用的候选回复。');
       renderCandidates(panel, article, candidates, anchor.__xeeEditor || null);
-      status.textContent = `已生成 ${candidates.length} 条。`;
+      const detected = settings.aiFollowPostLanguage ? detectPostLanguage(article) : null;
+      status.textContent = `已生成 ${candidates.length} 条${detected?.name ? `（${detected.name}）` : ''}。`;
       status.dataset.kind = 'success';
     } catch (e) {
       if (!panel.isConnected) return;
@@ -2478,7 +2711,7 @@
       return false;
     }
     if (automatic && doneCache.get(`${tweetId}:draft`)) return true;
-    if (automatic && settings.chineseOnly && !isChinesePost(article)) return false;
+    if (automatic && settings.chineseOnly && !settings.aiFollowPostLanguage && !isChinesePost(article)) return false;
 
     const inFlight = activeDraftGenerations.get(tweetId);
     if (inFlight?.status === 'generating') {
@@ -2535,13 +2768,15 @@
     activeDraftGenerations.set(tweetId, state);
 
     try {
-      const comments = await waitForRelevantComments(article, tweetId, 12000);
+      // Comment-reply dialogs often contain only the target comment (no
+      // replies below it), so collectRelevantComments returns nothing. Fall
+      // back to generating directly from the target comment/post text.
+      const comments = await waitForRelevantComments(article, tweetId, 8000);
       if (activeDraftGenerations.get(tweetId) !== state
         || (automatic && !automaticReplyDraftEnabled())) {
         state.status = 'interrupted';
         return false;
       }
-      if (!comments.length) throw new Error('等待评论区加载超时；自动草稿未请求 AI。');
       if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) {
         state.status = 'interrupted';
         return false;
@@ -2568,7 +2803,7 @@
         }
         latestEditor = liveEditorBeforeAi;
       }
-      const context = fullReplyPromptContext(article, comments);
+      const context = fullReplyPromptContext(article, comments, { requireComments: false });
       const candidates = await generateCandidates(article, selectedTemplate(), 1, { postTextOverride: context });
       const candidate = String(candidates?.[0] || '').trim();
       if (!candidate) throw new Error('AI 没有返回可用的回复草稿。');
@@ -2675,11 +2910,14 @@
   }
 
   function handleReplyComposerOpened(article, editor) {
-    if (!article?.isConnected || !editor?.isConnected || isOwnPost(article)) return;
+    if (!editor?.isConnected) return;
+    rememberOwnHandleFromEditor(editor);
+    if (!article?.isConnected || isOwnPost(article)) return;
     if (activeFullAutoReplyId && getTweetId(article) === activeFullAutoReplyId) return;
     if (automaticReplyDraftEnabled()) {
+      const targetId = getTweetId(article) || 'unknown';
       generateComposerDraft(article, editor, { automatic: true, countForAutomation: true })
-        .catch((error) => bridgeSend('XEE_LOG', { line: error.message || '自动生成回复草稿失败。' }));
+        .catch((error) => bridgeSend('XEE_LOG', { line: `帖子 ${targetId} 自动生成回复草稿失败：${error.message || String(error)}` }));
     }
     if (settings.autoLike) {
       autoLikeReplyTarget(article, editor)
@@ -2693,7 +2931,8 @@
       && lastReplyTargetId
       && Date.now() - lastReplyClickAt < 30000;
     if (dialog && recentTarget) {
-      const dialogTarget = Array.from(dialog.querySelectorAll('article[data-testid="tweet"], article'))
+      const dialogArticles = Array.from(dialog.querySelectorAll('article[data-testid="tweet"], article'));
+      const dialogTarget = dialogArticles
         .find((candidate) => String(getTweetId(candidate)) === String(lastReplyTargetId));
       if (dialogTarget) return dialogTarget;
       // Reply dialogs can omit the clicked reply from their DOM and retain only
@@ -2701,11 +2940,24 @@
       // post or comment being answered.
       const hasComposerForm = Array.from(dialog.querySelectorAll('form')).some((form) => form.contains(editor));
       if (hasComposerForm) return lastReplyTargetArticle;
+      // If the modal renders a single article (the comment/post being replied
+      // to) even without matching the last click id, use it as the target.
+      if (dialogArticles.length === 1 && getTweetId(dialogArticles[0])) return dialogArticles[0];
     }
 
     const directArticle = editor.closest('article[data-testid="tweet"], article');
     if (directArticle && getTweetId(directArticle)) return directArticle;
-    return topLevelArticles().find((candidate) => replyComposerBelongsTo(candidate, editor)) || null;
+    const byBelonging = topLevelArticles().find((candidate) => replyComposerBelongsTo(candidate, editor));
+    if (byBelonging) return byBelonging;
+    // A comment-reply dialog can contain only the target comment which may be
+    // nested/not "top level"; fall back to any article inside the dialog.
+    if (dialog) {
+      const dialogArticles = Array.from(dialog.querySelectorAll('article[data-testid="tweet"], article'))
+        .filter((candidate) => getTweetId(candidate));
+      if (dialogArticles.length) return dialogArticles[dialogArticles.length - 1];
+      if (recentTarget) return lastReplyTargetArticle;
+    }
+    return null;
   }
 
   function noteManualAutoDraftReplySubmit(editor, article) {
@@ -2909,11 +3161,26 @@
   let detectedCurrentUserHandle = '';
   let detectedCurrentUserHandleAt = 0;
 
+  const X_PROFILE_HOSTS = new Set(['x.com', 'www.x.com', 'pro.x.com', 'twitter.com', 'www.twitter.com']);
+  const RESERVED_PROFILE_HANDLES = new Set([
+    'home', 'explore', 'search', 'i', 'settings', 'notifications', 'messages', 'compose',
+    'bookmarks', 'lists', 'communities', 'premium', 'verified', 'download', 'about', 'login',
+    'logout', 'signup', 'tos', 'privacy', 'intent', 'share', 'hashtag', 'grok', 'jobs', 'account',
+  ]);
+
   function handleFromProfileHref(href) {
+    const raw = String(href || '').trim();
+    if (!raw || raw.startsWith('#') || raw.toLowerCase().startsWith('javascript:')) return '';
     try {
-      const path = new URL(href, location.origin).pathname;
-      const handle = path.match(/^\/([^/?#]+)(?:\/status\/\d+)?\/?$/)?.[1]?.toLowerCase() || '';
-      return ['home', 'explore', 'search', 'i', 'settings', 'notifications', 'messages'].includes(handle) ? '' : handle;
+      const url = new URL(raw, location.origin);
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+      // Bio links (t.co, external sites) are not profile handles; only an
+      // X-hosted profile path (optional /status/<id> suffix) qualifies.
+      if (!X_PROFILE_HOSTS.has(url.hostname.toLowerCase())) return '';
+      const match = url.pathname.match(/^\/([A-Za-z0-9_]{1,15})(?:\/status\/\d+)?\/?$/);
+      if (!match) return '';
+      const handle = match[1].toLowerCase();
+      return RESERVED_PROFILE_HANDLES.has(handle) ? '' : handle;
     } catch (_) { return ''; }
   }
 
@@ -2921,14 +3188,59 @@
     const cacheMs = detectedCurrentUserHandle ? 60000 : 2000;
     if (Date.now() - detectedCurrentUserHandleAt < cacheMs) return detectedCurrentUserHandle;
     detectedCurrentUserHandleAt = Date.now();
-    const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"][href]');
-    detectedCurrentUserHandle = handleFromProfileHref(profileLink?.getAttribute('href') || '');
-    if (!detectedCurrentUserHandle) {
-      const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
-      const accountText = `${switcher?.getAttribute('aria-label') || ''} ${switcher?.textContent || ''}`;
-      detectedCurrentUserHandle = accountText.match(/@([A-Za-z0-9_]{1,15})/)?.[1]?.toLowerCase() || '';
+    let found = '';
+    for (const selector of [
+      'a[data-testid="AppTabBar_Profile_Link"][href]',
+      'a[data-testid="SideNav_AccountSwitcher_Button"][href]',
+      'nav a[aria-label="个人资料"][href]',
+      'nav a[aria-label="Profile"][href]',
+      'a[data-testid="AppTabBar_Profile_Link"]',
+    ]) {
+      found = handleFromProfileHref(document.querySelector(selector)?.getAttribute('href') || '');
+      if (found) break;
     }
+    if (!found) {
+      const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"], [aria-label*="账号菜单"], [aria-label*="Account menu"]');
+      const accountText = `${switcher?.getAttribute('aria-label') || ''} ${switcher?.textContent || ''}`;
+      found = accountText.match(/@([A-Za-z0-9_]{1,15})/)?.[1]?.toLowerCase() || '';
+    }
+    if (found) detectedCurrentUserHandle = found;
     return detectedCurrentUserHandle;
+  }
+
+  function rememberOwnHandleFromEditor(editor) {
+    if (!editor?.closest) return;
+    const root = findReplyComposerRoot(editor);
+    const scope = root?.closest?.('[role="dialog"]') || root;
+    if (!scope?.querySelectorAll) return;
+    // Avatars inside tweet articles belong to the post/comments being replied
+    // to, not to the logged-in account. Prefer an avatar that sits directly in
+    // the composer, then fall back to any non-article avatar in the dialog.
+    const form = editor.closest('form') || root;
+    const composer = editor.closest('[data-composer]') || form;
+    const candidates = Array.from(scope.querySelectorAll('[data-testid^="UserAvatar-Container-"]'))
+      .filter((avatar) => !avatar.closest('article, [data-testid="Tweet-User-Avatar"]'));
+    const score = (avatar) => {
+      let value = 0;
+      if (composer?.contains(avatar)) value += 4;
+      if (form?.contains(avatar)) value += 2;
+      if (avatar.closest('[data-testid*="composer" i], [data-testid="tweetTextarea_0"]')) value += 2;
+      return value;
+    };
+    const ordered = candidates.slice().sort((a, b) => score(b) - score(a));
+    for (const avatar of ordered) {
+      const match = String(avatar.getAttribute('data-testid') || '').match(/^UserAvatar-Container-([A-Za-z0-9_]{1,15})$/i);
+      if (!match) continue;
+      const handle = match[1].toLowerCase();
+      if (handle === 'unknown') continue;
+      // Only overwrite an existing detection when this candidate comes from
+      // the composer itself; a weak dialog avatar must not clobber the
+      // sidebar-derived account handle.
+      if (detectedCurrentUserHandle && detectedCurrentUserHandle !== handle && score(avatar) <= 0) continue;
+      detectedCurrentUserHandle = handle;
+      detectedCurrentUserHandleAt = Date.now();
+      return;
+    }
   }
 
   function ownHandleSet() {
@@ -3094,7 +3406,7 @@
     if (automatic && !pageAutomation.autoReplyFull) return false;
     const postText = getPostText(article);
     if (!postText) return false;
-    if (settings.chineseOnly && !isChinesePost(article)) return false;
+    if (settings.chineseOnly && !settings.aiFollowPostLanguage && !isChinesePost(article)) return false;
     if (isOwnPost(article)) return false;
     if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) return false;
     if (automatic && await isDone(tweetId, 'draft')) return true;
@@ -3214,7 +3526,18 @@
   }
 
   function collectRelevantComments(targetArticle, targetId) {
-    const articles = topLevelArticles();
+    // Reply dialogs render their target comment inside a role="dialog" where it
+    // is not a top-level timeline article. Search the target's own dialog
+    // first, then the whole timeline.
+    const dialog = targetArticle?.closest?.('[role="dialog"]');
+    const dialogArticles = dialog
+      ? Array.from(dialog.querySelectorAll('article[data-testid="tweet"], article'))
+      : [];
+    const articles = Array.from(new Set([
+      ...dialogArticles,
+      ...topLevelArticles(),
+      ...Array.from(document.querySelectorAll('article[data-testid="tweet"], article')),
+    ])).filter((article) => article && getTweetId(article));
     const comments = [];
     const seenTexts = new Set();
     for (const article of articles) {
@@ -3223,8 +3546,17 @@
       const data = tweetDataStore.get(String(id)) || getTweetDataForArticle(article, id);
       const replyTo = String(data?.replyToTweetId || '');
       const conversationId = String(data?.conversationId || '');
-      const related = replyTo === String(targetId)
+      const targetData = tweetDataStore.get(String(targetId));
+      let related = replyTo === String(targetId)
         || (conversationId === String(targetId) && id !== String(targetId));
+      // When replying to a comment, include its parent post and sibling
+      // replies from the same conversation so the model understands the thread.
+      if (!related && targetData?.conversationId && conversationId === String(targetData.conversationId)) {
+        related = true;
+      }
+      if (!related && targetData?.replyToTweetId && (id === String(targetData.replyToTweetId) || replyTo === String(targetData.replyToTweetId))) {
+        related = true;
+      }
       // Never infer a reply from timeline order: adjacent posts can be unrelated
       // recommendations, so only X's conversation metadata is trusted here.
       if (!related) continue;
@@ -3239,12 +3571,48 @@
     return comments;
   }
 
-  function fullReplyPromptContext(article, comments) {
+  function articleIsReply(article) {
+    const id = getTweetId(article);
+    const data = id ? tweetDataStore.get(String(id)) : null;
+    return Boolean(data?.replyToTweetId);
+  }
+
+  function fullReplyPromptContext(article, comments, { requireComments = true } = {}) {
     const relevantComments = Array.isArray(comments) ? comments.filter((comment) => String(comment || '').trim()) : [];
-    if (!relevantComments.length) throw new Error('评论区尚未加载到相关评论；本次未请求 AI。');
+    if (requireComments && !relevantComments.length) throw new Error('评论区尚未加载到相关评论；本次未请求 AI。');
     const postText = getPostText(article).slice(0, 2500);
-    const commentText = relevantComments.map((comment, index) => `${index + 1}. ${comment}`).join('\n');
-    return `原帖内容：\n${postText}\n\n相关评论（已排除广告）：\n${commentText}\n\n请结合原帖和评论语境，针对原帖撰写自然、相关的回复；不要复述评论列表。`;
+    const isComment = articleIsReply(article);
+    const targetLabel = isComment ? '目标评论' : '原帖内容';
+    if (!isComment) {
+      if (!relevantComments.length) {
+        return `${targetLabel}：\n${postText}\n\n请针对原帖撰写自然、相关的回复；不要照搬原文。`;
+      }
+      const commentText = relevantComments.map((comment, index) => `${index + 1}. ${comment}`).join('\n');
+      return `${targetLabel}：\n${postText}\n\n相关评论（已排除广告）：\n${commentText}\n\n请结合原帖和评论语境，针对原帖撰写自然、相关的回复；不要复述评论列表。`;
+    }
+    // Replying to a comment: the comment's parent post is part of the thread
+    // context, not a sibling comment. Split them so the model does not confuse
+    // the original post with the comment being answered.
+    const targetData = tweetDataStore.get(String(getTweetId(article) || ''));
+    const parentId = String(targetData?.replyToTweetId || '');
+    let parentText = '';
+    if (parentId) {
+      const parentArticle = Array.from(document.querySelectorAll('article[data-testid="tweet"], article'))
+        .find((candidate) => String(getTweetId(candidate)) === parentId);
+      if (parentArticle) parentText = getPostText(parentArticle).slice(0, 1500);
+      else if (tweetDataStore.get(parentId)?.text) parentText = String(tweetDataStore.get(parentId).text).slice(0, 1500);
+    }
+    const siblingComments = relevantComments.filter((comment) => {
+      const normalized = String(comment || '').replace(/\s+/g, ' ').trim();
+      return normalized && normalized !== parentText.replace(/\s+/g, ' ').trim();
+    });
+    const sections = [];
+    if (parentText) sections.push(`原帖内容：\n${parentText}`);
+    sections.push(`目标评论：\n${postText}`);
+    if (siblingComments.length) {
+      sections.push(`其他评论（已排除广告）：\n${siblingComments.slice(0, 6).map((comment, index) => `${index + 1}. ${comment}`).join('\n')}`);
+    }
+    return `${sections.join('\n\n')}\n\n请针对目标评论撰写自然、相关的回复，可以呼应原帖语境；不要照搬原文，也不要复述评论列表。`;
   }
 
   async function waitFullAutoStep(stepLabel = '操作') {
@@ -3284,6 +3652,17 @@
     return stableAtTimeout ? comments : [];
   }
 
+  function matchesOwnHandle(handle, ownHandles) {
+    const normalizedHandle = String(handle || '').replace(/^@/, '').toLowerCase();
+    if (!normalizedHandle) return false;
+    // If the logged-in handle cannot be detected (e.g. narrow layout or a
+    // modal without the sidebar profile link), do not block confirmation of a
+    // reply we just submitted; the exact text + fresh timestamp + thread link
+    // checks below still prevent duplicate-send mistakes.
+    if (!ownHandles.size) return true;
+    return ownHandles.has(normalizedHandle);
+  }
+
   function publishedOwnReplyMatches(tweetId, replyText) {
     const expected = normalizeReplyContent(replyText);
     if (!expected) return [];
@@ -3291,16 +3670,42 @@
     const ownHandles = ownHandleSet();
     const matches = [];
     const seenIds = new Set();
-    const considerReply = (id, data, text, handle) => {
+    const statusPageId = location.pathname.match(/\/status\/(\d+)(?:[/?#]|$)/)?.[1] || '';
+    const onTargetDetailPage = statusPageId === targetId;
+    const considerReply = (id, data, text, handle, { domArticle = null } = {}) => {
       const replyId = String(id || '');
       if (!replyId || seenIds.has(replyId) || replyId === targetId) return;
-      if (normalizeReplyContent(text || data?.text) !== expected || !handle || !ownHandles.has(String(handle).replace(/^@/, '').toLowerCase())) return;
-      const related = String(data?.replyToTweetId || '') === targetId
-        || String(data?.conversationId || '') === targetId;
+      if (normalizeReplyContent(text || data?.text) !== expected) return;
+      if (!matchesOwnHandle(handle, ownHandles)) return;
+      const replyTo = String(data?.replyToTweetId || '');
+      const conversation = String(data?.conversationId || '');
+      let related = replyTo === targetId || conversation === targetId;
+      if (!related && !replyTo && !conversation) {
+        // CreateTweet responses include reply metadata, but X occasionally
+        // renders a freshly sent reply from local state without exposing the
+        // thread fields our hook parsed. Accept a rendered reply only when its
+        // position is unambiguous: the target's own detail page (and the
+        // article is not the target post itself), or the same reply dialog
+        // that contains the target post.
+        if (onTargetDetailPage && domArticle && getTweetId(domArticle) !== targetId) {
+          related = true;
+        }
+        if (!related && domArticle) {
+          const dialog = domArticle.closest('[role="dialog"]');
+          if (dialog && Array.from(dialog.querySelectorAll('article[data-testid="tweet"], article'))
+            .some((candidate) => candidate !== domArticle && getTweetId(candidate) === targetId)) {
+            related = true;
+          }
+        }
+      }
       if (!related) return;
       seenIds.add(replyId);
       const createdAt = Date.parse(String(data?.createdAt || snowflakeToIso(replyId) || ''));
-      matches.push({ id: replyId, createdAt: Number.isFinite(createdAt) ? createdAt : 0 });
+      matches.push({
+        id: replyId,
+        createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+        via: domArticle ? 'dom' : 'data',
+      });
     };
 
     // Search every rendered tweet (including nested replies and modal content),
@@ -3309,11 +3714,14 @@
       const id = getTweetId(article);
       if (!id || isPromotedArticle(article)) continue;
       const data = tweetDataStore.get(String(id)) || getTweetDataForArticle(article, id);
-      considerReply(id, data, getPostText(article), authorHandle(article) || data?.screenName);
+      considerReply(id, data, getPostText(article), authorHandle(article) || data?.screenName, { domArticle: article });
     }
     // CreateTweet responses can arrive before X mounts the reply in the DOM.
     // The network hook has already extracted their authored, thread-linked data.
     for (const [id, data] of tweetDataStore) {
+      if (!seenIds.has(String(id))) considerReply(id, data, data?.text, data?.screenName);
+    }
+    for (const [id, data] of recentCreatedTweetIds) {
       if (!seenIds.has(String(id))) considerReply(id, data, data?.text, data?.screenName);
     }
     return matches;
@@ -3323,10 +3731,35 @@
     return new Set(publishedOwnReplyMatches(tweetId, replyText).map((reply) => reply.id));
   }
 
-  async function waitForAutoReplySent(tweetId, replyText, previousReplyIds, submittedAt, timeoutMs = 14000) {
+  function createdReplyMatches(tweetId, replyText, knownIds, submittedAt) {
+    const expected = normalizeReplyContent(replyText);
+    if (!expected) return null;
+    const targetId = String(tweetId);
+    const ownHandles = ownHandleSet();
+    for (const [id, data] of recentCreatedTweetIds) {
+      if (knownIds.has(id)) continue;
+      if (normalizeReplyContent(data?.text) !== expected) continue;
+      if (!matchesOwnHandle(data?.screenName, ownHandles)) continue;
+      const related = String(data?.replyToTweetId || '') === targetId
+        || String(data?.conversationId || '') === targetId;
+      if (!related) continue;
+      const notedAt = Number(data?.notedAt) || 0;
+      if (notedAt && notedAt < submittedAt - 5000) continue;
+      return id;
+    }
+    return null;
+  }
+
+  async function waitForAutoReplySent(tweetId, replyText, previousReplyIds, submittedAt, timeoutMs = 20000) {
     const knownIds = previousReplyIds instanceof Set ? previousReplyIds : new Set();
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
+      // 1. Strongest signal: X accepted the reply and returned a new
+      //    CreateTweet payload authored by us, in this thread, matching text.
+      const networkId = createdReplyMatches(tweetId, replyText, knownIds, submittedAt);
+      if (networkId) return true;
+      // 2. Rendered confirmation, tolerant of missing reply metadata when the
+      //    reply is visibly inside the target's own thread/detail page.
       const submittedReply = publishedOwnReplyMatches(tweetId, replyText).find((reply) => (
         !knownIds.has(reply.id)
         && reply.createdAt > 0
@@ -3430,7 +3863,7 @@
       return true;
     }
     if (isOwnPost(article) || isPromotedArticle(article) || !getPostText(article)
-      || (settings.chineseOnly && !isChinesePost(article))) {
+      || (settings.chineseOnly && !settings.aiFollowPostLanguage && !isChinesePost(article))) {
       bridgeSend('XEE_LOG', { line: `全自动回复跳过帖子 ${tweetId}：自己的帖子、广告或不符合内容筛选。` });
       beginFullReplyReturn(flow);
       return true;
@@ -3465,7 +3898,11 @@
           }
         }
         comments = await waitForRelevantComments(article, tweetId, 12000);
-        if (!comments.length) throw new Error('等待评论区加载超时；全自动回复未请求 AI。');
+        // Only require comments when the target is a top-level post; a
+        // comment-reply target often has no visible replies of its own.
+        if (!comments.length && !articleIsReply(article)) {
+          throw new Error('等待评论区加载超时；全自动回复未请求 AI。');
+        }
         if (!pageAutomation.autoReplyFull || !article.isConnected) return false;
         flow.commentCount = comments.length;
       }
@@ -3489,6 +3926,7 @@
         editor = await waitForReplyComposer(article, 10000);
       }
       if (!editor) throw new Error('回复框加载超时。');
+      rememberOwnHandleFromEditor(editor);
       let replyText = '';
       const isGeneratedDraft = matchesFullReplyGeneratedDraft(flow, editor);
       if (replyEditorText(editor) && !isGeneratedDraft && !isXPrefilledMentionOnly(article, editor)) {
@@ -3508,7 +3946,7 @@
         flow.phase = 'preparing-reply';
         saveFullReplyFlow(flow);
         await waitFullAutoStep('生成回复');
-        const context = fullReplyPromptContext(article, comments);
+        const context = fullReplyPromptContext(article, comments, { requireComments: false });
         const candidates = await generateCandidates(article, selectedTemplate(), 1, { postTextOverride: context });
         replyText = String(candidates?.[0] || '').trim();
         if (!replyText) throw new Error('AI 没有返回可用的回复内容。');
@@ -3553,8 +3991,14 @@
         beginFullReplyReturn(flow, { manualReview: true, message: '回复内容在发送前发生变化；自动化不会发送或覆盖，请检查回复框中的草稿。' });
         return false;
       }
-      const previousReplyIds = findPublishedOwnReplyIds(tweetId, replyText);
       const submittedAt = Date.now();
+      const previousReplyIds = new Set([
+        ...findPublishedOwnReplyIds(tweetId, replyText),
+        ...Array.from(recentCreatedTweetIds.keys()).filter((id) => {
+          const item = recentCreatedTweetIds.get(id);
+          return normalizeReplyContent(item?.text) === normalizeReplyContent(replyText);
+        }),
+      ]);
       if (submitButton && !composerSubmitDisabled(submitButton)) {
         flow.phase = 'submitting';
         saveFullReplyFlow(flow);
@@ -3664,7 +4108,7 @@
       if (!isVisible(article)) continue;
       const tweetId = getTweetId(article);
       if (!tweetId || fullReplyWasVisited(tweetId) || isPromotedArticle(article) || !getPostText(article)) continue;
-      if (!authorHandle(article) || isOwnPost(article) || (settings.chineseOnly && !isChinesePost(article))) continue;
+      if (!authorHandle(article) || isOwnPost(article) || (settings.chineseOnly && !settings.aiFollowPostLanguage && !isChinesePost(article))) continue;
       if (shouldSkipBlockedAutomation(article, '全自动回复')) continue;
       if (await isDone(tweetId, 'reply') || await isDone(tweetId, 'draft')) {
         rememberFullReplyVisited(tweetId);
@@ -3776,13 +4220,14 @@
 
   function profileLinksForUserCard(container) {
     const regions = userNameRegions(container);
+    const skipOwn = (link) => !link.closest?.('.xee-ai-panel, .xee-leaderboard, .xee-toast, .xee-automation-status');
     const candidates = regions.length
       ? regions.flatMap((region) => [
         ...(region.matches?.('a[href]') ? [region] : []),
         ...Array.from(region.querySelectorAll('a[href]')),
-      ])
+      ]).filter(skipOwn)
       : Array.from(container?.querySelectorAll?.('a[href]') || [])
-        .filter((link) => !link.closest('[data-testid="UserDescription"]'));
+        .filter((link) => skipOwn(link) && !link.closest('[data-testid="UserDescription"]'));
     return candidates.filter((link) => handleFromProfileHref(link.getAttribute('href') || ''));
   }
 
@@ -3867,6 +4312,22 @@
     return false;
   }
 
+  function primaryProfileLinkForUserCard(container, handle) {
+    const links = profileLinksForUserCard(container)
+      .filter((link) => handleFromProfileHref(link.getAttribute('href') || '') === handle);
+    if (!links.length) return null;
+    const score = (link) => {
+      const text = String(link.innerText || link.textContent || '').replace(/\s+/g, ' ').trim();
+      let value = 0;
+      if (text) value += 4;
+      if (text && !text.startsWith('@')) value += 6;
+      if (link.closest('[data-testid="User-Name"], [data-testid="UserName"]')) value += 8;
+      if (link.querySelector('img')) value -= 3;
+      return value;
+    };
+    return links.slice().sort((a, b) => score(b) - score(a))[0] || null;
+  }
+
   function collectUserSearchCards() {
     const cards = new Map();
     const addCard = (handle, link, container) => {
@@ -3890,7 +4351,7 @@
     for (const container of userCells) {
       const links = profileLinksForUserCard(container);
       const handles = Array.from(new Set(links.map((link) => handleFromProfileHref(link.getAttribute('href') || '')).filter(Boolean)));
-      if (handles.length === 1) addCard(handles[0], links.find((link) => handleFromProfileHref(link.getAttribute('href') || '') === handles[0]), container);
+      if (handles.length === 1) addCard(handles[0], primaryProfileLinkForUserCard(container, handles[0]), container);
     }
 
     // Some X surfaces no longer mark user rows as UserCell. Start from each
@@ -3906,8 +4367,7 @@
         if (handles.length !== 1) continue;
         const rowControls = Array.from(node.querySelectorAll('button, [role="button"], a[role="button"]')).filter(isFollowControl);
         if (rowControls.length !== 1 || !rowControls.includes(button)) continue;
-        const link = profileLinksForUserCard(node)
-          .find((candidate) => handleFromProfileHref(candidate.getAttribute('href') || '') === handles[0]);
+        const link = primaryProfileLinkForUserCard(node, handles[0]);
         if (link) addCard(handles[0], link, node);
         break;
       }
@@ -3985,16 +4445,52 @@
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
+  function userCardBioText(container) {
+    const explicit = container.querySelector('[data-testid="UserDescription"]');
+    if (explicit) return String(explicit.innerText || explicit.textContent || '').replace(/\s+/g, ' ').trim();
+    // Newer X user cards sometimes omit the UserDescription test id. The bio
+    // is rendered as a dir="auto" block outside the name/handle/follow control.
+    const followButton = followButtonForUserCard(container);
+    const isHidden = (node) => {
+      if (!node?.getAttribute) return false;
+      if (String(node.getAttribute('style') || '').replace(/\s+/g, '').toLowerCase().includes('display:none')) return true;
+      try { return window.getComputedStyle?.(node)?.display === 'none'; } catch (_) { return false; }
+    };
+    const blocks = Array.from(container.querySelectorAll('div[dir="auto"]'))
+      .filter((node) => !isHidden(node))
+      .filter((node) => !node.closest('[data-testid="User-Name"], [data-testid="UserName"]'))
+      .filter((node) => !followButton?.contains(node))
+      .filter((node) => {
+        const control = node.closest?.('button, a');
+        return !control || control === container || !container.contains(control);
+      })
+      .filter((node) => !node.querySelector('div[dir="auto"]'));
+    const parts = blocks.map((node) => String(node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    return Array.from(new Set(parts)).join(' ').trim();
+  }
+
   function userSearchSummary(result) {
     const nameNode = result.container.querySelector('[data-testid="User-Name"], [data-testid="UserName"]');
-    const cardText = String(result.container.innerText || result.container.textContent || '').trim();
-    let displayName = String(nameNode?.innerText || nameNode?.textContent
-      || result.link?.innerText || result.link?.textContent || cardText).trim();
+    const cardText = String(result.container.innerText || result.container.textContent || '').replace(/\s+/g, ' ').trim();
+    let displayName = String(nameNode?.innerText || nameNode?.textContent || '').trim();
+    if (!displayName) displayName = String(result.link?.innerText || result.link?.textContent || '').trim();
+    if (!displayName) displayName = cardText;
     if (result.handle) {
       displayName = displayName.replace(new RegExp(`@${escapeRegExp(result.handle)}(?![A-Za-z0-9_])`, 'ig'), ' ');
     }
-    const bioNode = result.container.querySelector('[data-testid="UserDescription"]');
-    const bio = String(bioNode?.innerText || bioNode?.textContent || '').trim();
+    let bio = userCardBioText(result.container);
+    if (!bio) {
+      // Subtract known card labels as a last resort so terms in the bio are
+      // still matchable even when no dedicated bio node can be located.
+      let remainder = cardText;
+      const nameText = String(nameNode?.innerText || nameNode?.textContent || result.link?.innerText || '').replace(/\s+/g, ' ').trim();
+      if (nameText) remainder = remainder.split(nameText).join(' ');
+      if (result.handle) remainder = remainder.replace(new RegExp(`@${escapeRegExp(result.handle)}(?![A-Za-z0-9_])`, 'ig'), ' ');
+      const followLabel = String(followButtonForUserCard(result.container)?.textContent || '').replace(/\s+/g, ' ').trim();
+      if (followLabel) remainder = remainder.split(followLabel).join(' ');
+      bio = remainder.replace(/\s+/g, ' ').trim();
+    }
     return { displayName: displayName.replace(/\s+/g, ' ').trim(), bio };
   }
 

@@ -17,6 +17,7 @@ const DEFAULTS = {
   ],
   aiSelectedPromptId: 'default',
   aiTemporaryChat: true,
+  aiFollowPostLanguage: false,
   aiReplyCount: 5,
   uiFontScale: 1.2,
   autoLike: false,
@@ -261,6 +262,7 @@ function fillForm() {
   setValue('ai-key', settings.aiApiKey || '');
   setValue('system-prompt', settings.aiSysPrompt);
   setValue('temporary-chat', settings.aiTemporaryChat);
+  setValue('follow-post-language', settings.aiFollowPostLanguage);
   setValue('auto-like', settings.autoLike);
   setValue('auto-draft', settings.autoReplyDraft);
   setValue('chinese-only', settings.chineseOnly);
@@ -386,6 +388,7 @@ function buildAiPatch() {
     aiPromptTemplates: templateList,
     aiSelectedPromptId: selectedTemplateId,
     aiTemporaryChat: $('temporary-chat').checked,
+    aiFollowPostLanguage: $('follow-post-language').checked,
   };
   const key = $('ai-key').value.trim();
   if (key) patch.aiApiKey = key;
@@ -639,7 +642,7 @@ function onSettingChanged(id, group, immediate) {
 }
 
 const AUTO_SAVE_GROUPS = {
-  ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat'],
+  ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat', 'follow-post-language'],
   automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-target', 'follow-interval'],
   display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'badge-style'],
 };
