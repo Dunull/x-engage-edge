@@ -122,6 +122,7 @@
       autoReplyFull: status?.autoReplyFull === true,
       autoFollowFull: status?.autoFollowFull === true,
     };
+    if (!previous.autoReplyFull && pageAutomation.autoReplyFull) interruptAutomaticReplyDrafts();
     if (previous.autoReplyFull !== pageAutomation.autoReplyFull
       || previous.autoFollowFull !== pageAutomation.autoFollowFull) startAutomationLoop();
     if (previous.autoReplyFull && !pageAutomation.autoReplyFull) {
@@ -2127,6 +2128,26 @@
     return findReplyComposerForArticle(article);
   }
 
+  function moveReplyCaretToEnd(editable) {
+    if (!editable) return false;
+    try {
+      editable.focus();
+      if (editable instanceof HTMLTextAreaElement || editable instanceof HTMLInputElement) {
+        const end = String(editable.value || '').length;
+        editable.setSelectionRange(end, end);
+        return true;
+      }
+      const selection = window.getSelection();
+      if (!selection) return false;
+      const range = document.createRange();
+      range.selectNodeContents(editable);
+      range.collapse(false);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return true;
+    } catch (_) { return false; }
+  }
+
   async function insertReplyTextReliably(article, text, preferredEditor = null, { preserveNonEmpty = false } = {}) {
     const value = String(text || '').trim();
     if (!value) return null;
@@ -2137,14 +2158,20 @@
         await wait(160 + attempt * 120);
         continue;
       }
-      if (replyEditorMatches(editor, value)) return editor;
+      if (replyEditorMatches(editor, value)) {
+        moveReplyCaretToEnd(editor);
+        return editor;
+      }
       if (preserveNonEmpty && replyEditorText(editor)) {
         if (!isXPrefilledMentionOnly(article, editor) || !clearXPrefilledMention(article, editor)) return null;
       }
       if (insertTextIntoReply(editor, value)) {
         await wait(160 + attempt * 120);
         const current = currentReplyEditor(article, editor);
-        if (current && replyEditorMatches(current, value)) return current;
+        if (current && replyEditorMatches(current, value)) {
+          moveReplyCaretToEnd(current);
+          return current;
+        }
       }
     }
     return null;
@@ -2390,6 +2417,24 @@
   const AUTO_DRAFT_LOADING_LABEL = '正在AI生成..';
   const MAX_AUTOMATIC_DRAFT_ATTEMPTS = 2;
 
+  function automaticReplyDraftEnabled() {
+    return Boolean(settings.autoReplyDraft && !pageAutomation.autoReplyFull);
+  }
+
+  function interruptAutomaticReplyDrafts() {
+    for (const [tweetId, state] of activeDraftGenerations) {
+      if (!state?.automatic || state.status !== 'generating') continue;
+      state.status = 'interrupted';
+      for (const [editor, previousLabel] of state.loadingLabels || []) {
+        restoreDraftLoadingLabel(editor, previousLabel);
+      }
+      for (const editor of state.activeEditors || []) {
+        setComposerAiButtonLoading(composerAiButtonForEditor(editor), false);
+      }
+      if (activeDraftGenerations.get(tweetId) === state) activeDraftGenerations.delete(tweetId);
+    }
+  }
+
   function setComposerAiButtonLoading(button, loading) {
     if (!button) return;
     const active = Boolean(loading);
@@ -2427,7 +2472,7 @@
   } = {}) {
     const tweetId = getTweetId(article);
     if (!tweetId || !editor?.isConnected || !editorVisible(editor) || isOwnPost(article)) return false;
-    if (automatic && !settings.autoReplyDraft && !pageAutomation.autoReplyFull) return false;
+    if (automatic && !automaticReplyDraftEnabled()) return false;
     if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) {
       composerDraftStates.set(editor, { tweetId, status: 'skipped' });
       return false;
@@ -2491,13 +2536,18 @@
 
     try {
       const comments = await waitForRelevantComments(article, tweetId, 12000);
+      if (activeDraftGenerations.get(tweetId) !== state
+        || (automatic && !automaticReplyDraftEnabled())) {
+        state.status = 'interrupted';
+        return false;
+      }
       if (!comments.length) throw new Error('等待评论区加载超时；自动草稿未请求 AI。');
       if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) {
         state.status = 'interrupted';
         return false;
       }
       if (activeDraftGenerations.get(tweetId) !== state
-        || (automatic && !settings.autoReplyDraft && !pageAutomation.autoReplyFull)) {
+        || (automatic && !automaticReplyDraftEnabled())) {
         state.status = 'interrupted';
         return false;
       }
@@ -2527,7 +2577,7 @@
         return false;
       }
       if (activeDraftGenerations.get(tweetId) !== state
-        || (automatic && !settings.autoReplyDraft && !pageAutomation.autoReplyFull)) {
+        || (automatic && !automaticReplyDraftEnabled())) {
         state.status = 'interrupted';
         return false;
       }
@@ -2552,6 +2602,11 @@
       const insertedEditor = await insertReplyTextReliably(article, candidate, liveEditor, { preserveNonEmpty: true });
       if (!insertedEditor || !replyEditorMatches(insertedEditor, candidate)) {
         throw new Error('回复框没有接收 AI 草稿，请手动使用 AI 按钮重试。');
+      }
+      if (automatic && !automaticReplyDraftEnabled()) {
+        if (replyEditorMatches(insertedEditor, candidate)) clearReplyEditor(insertedEditor);
+        state.status = 'interrupted';
+        return false;
       }
       if (insertedEditor !== latestEditor) {
         if (!markGenerating(insertedEditor)) {
@@ -2583,13 +2638,17 @@
       bridgeSend('XEE_LOG', { line: `已为帖子 ${tweetId} 写入一条 AI 回复草稿（未自动发送）。` });
       return true;
     } catch (error) {
+      if (automatic && (activeDraftGenerations.get(tweetId) !== state || !automaticReplyDraftEnabled())) {
+        state.status = 'interrupted';
+        return false;
+      }
       state.status = 'failed';
       if (automatic && state.attempt < MAX_AUTOMATIC_DRAFT_ATTEMPTS) {
         const retryDelay = 1200 * state.attempt;
         const retryEditor = currentReplyEditor(article, latestEditor) || latestEditor;
         setTimeout(() => {
           if (state.status !== 'failed' || !retryEditor?.isConnected
-            || (!settings.autoReplyDraft && !pageAutomation.autoReplyFull)) return;
+            || !automaticReplyDraftEnabled()) return;
           const retryTarget = currentReplyEditor(article, retryEditor);
           if (!retryTarget) return;
           const retryState = composerDraftStates.get(retryTarget);
@@ -2618,7 +2677,7 @@
   function handleReplyComposerOpened(article, editor) {
     if (!article?.isConnected || !editor?.isConnected || isOwnPost(article)) return;
     if (activeFullAutoReplyId && getTweetId(article) === activeFullAutoReplyId) return;
-    if (settings.autoReplyDraft) {
+    if (automaticReplyDraftEnabled()) {
       generateComposerDraft(article, editor, { automatic: true, countForAutomation: true })
         .catch((error) => bridgeSend('XEE_LOG', { line: error.message || '自动生成回复草稿失败。' }));
     }
@@ -3876,10 +3935,13 @@
     return '';
   }
 
-  async function clickFollowButton(result) {
+  async function clickFollowButton(result, { fullAutomation = false } = {}) {
     const handle = String(result?.handle || '');
     const notConfirmed = { confirmed: false, clicked: false };
     if (!handle || (await syncFollowCooldownStatus()) > 0) return notConfirmed;
+    // A basic visible-card pass must yield to full automation, and an in-flight
+    // full-search pass must stop if the user turned that mode off while waiting.
+    if (Boolean(fullAutomation) !== Boolean(pageAutomation.autoFollowFull)) return notConfirmed;
     // The account list may virtualize/recycle rows while a cooldown check is
     // awaiting storage. Re-resolve by handle and verify the row still belongs
     // to this user immediately before clicking.
@@ -3947,10 +4009,12 @@
   }
 
   async function processVisibleFollowMatches(targets = configuredFollowTargets()) {
-    if (!settings.autoFollow || !targets.length || followCooldownRemainingMs() > 0 || Date.now() < nextVisibleFollowAt) return false;
-    if ((await syncFollowCooldownStatus()) > 0) return false;
+    if (!settings.autoFollow || pageAutomation.autoFollowFull || !targets.length
+      || followCooldownRemainingMs() > 0 || Date.now() < nextVisibleFollowAt) return false;
+    if ((await syncFollowCooldownStatus()) > 0 || pageAutomation.autoFollowFull) return false;
     const ownHandles = ownHandleSet();
     for (const result of collectVisibleFollowCards()) {
+      if (pageAutomation.autoFollowFull) return false;
       const term = targets.find((target) => userSearchResultMatches(result, target));
       if (!term) continue;
       const key = `${term}\u001f${result.handle}`;
@@ -3980,6 +4044,7 @@
         setFollowAutomationStatusNotice(`未检测到蓝 V，已跳过 @${result.handle}。`, 5000);
         continue;
       }
+      if (!followResult.confirmed && pageAutomation.autoFollowFull) return false;
       if (!followResult.confirmed) {
         if (followCooldownRemainingMs() > 0) {
           nextVisibleFollowAt = Math.max(nextVisibleFollowAt, followCooldownUntil);
@@ -4149,12 +4214,13 @@
       if (!isVisible(result.container) || !isVisible(button) || !followButtonCanBeClicked(button)) continue;
       const action = isFollowBackControl(button) ? '回关' : '关注';
       setFollowAutomationStatusNotice(`正在${action}蓝 V 用户 @${result.handle}…`, 12000);
-      const followResult = await clickFollowButton(result);
+      const followResult = await clickFollowButton(result, { fullAutomation: true });
       if (followResult.skipped === 'unverified') {
         logUnverifiedFollowSkip(term, result.handle);
         setFollowAutomationStatusNotice(`未检测到蓝 V，已跳过 @${result.handle}。`, 5000);
         continue;
       }
+      if (!followResult.confirmed && !pageAutomation.autoFollowFull) return;
       if (!followResult.confirmed) {
         if (followCooldownRemainingMs() > 0) {
           flow.nextAllowedAt = Math.max(Date.now() + followCooldownRemainingMs(), Number(flow.nextAllowedAt) || 0);
@@ -4283,7 +4349,8 @@
     if (followTargets.length && (settings.autoFollow || pageAutomation.autoFollowFull)) {
       automationRunning = true;
       try {
-        if (settings.autoFollow && await processVisibleFollowMatches(followTargets)) return;
+        if (settings.autoFollow && !pageAutomation.autoFollowFull
+          && await processVisibleFollowMatches(followTargets)) return;
         if (pageAutomation.autoFollowFull) {
           if (!shouldSkipFollowHumanPause() && await maybeHumanIdleBreak()) return;
           if (maybeStartFollowSearch()) return;
