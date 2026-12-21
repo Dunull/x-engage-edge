@@ -55,7 +55,7 @@
         .then((res) => postToMain({ type: 'XEE_STATUS_RESULT', requestId: d.requestId, ok: !!res?.ok, status: res?.status || null }))
         .catch(() => {});
     } else if (d.type === 'XEE_FOLLOW_RATE_LIMIT') {
-      ext.runtime.sendMessage({ type: 'XEE_FOLLOW_RATE_LIMIT', reason: String(d.reason || '').slice(0, 120) })
+      ext.runtime.sendMessage({ type: 'XEE_FOLLOW_RATE_LIMIT', reason: String(d.reason || '').slice(0, 120), waitMs: Number(d.waitMs) || 0 })
         .then((res) => postToMain({ type: 'XEE_FOLLOW_COOLDOWN_RESULT', followCooldownUntil: res?.followCooldownUntil || 0 }))
         .catch(() => {});
     } else if (d.type === 'XEE_AI_TRACE') {

@@ -44,6 +44,8 @@ const DEFAULT_SETTINGS = {
   humanIdleMinMs: 300000,
   humanIdleMaxMs: 600000,
   followIntervalMs: 250,
+  followCooldownMinMs: 120000,
+  followCooldownMaxMs: 120000,
   followMaxFollowers: 5000,
   followMinRatioPercent: 80,
   unfollowMaxPerRun: 50,
@@ -212,12 +214,32 @@ async function getStatus() {
   };
 }
 
-async function startFollowCooldown(reason = '') {
+function configuredFollowCooldownMs(settings = null, explicitWaitMs = 0) {
+  const source = settings || {};
+  const parse = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.min(3600000, Math.max(1000, Math.round(n))) : 0;
+  };
+  const configuredMin = parse(source.followCooldownMinMs);
+  const configuredMax = parse(source.followCooldownMaxMs);
+  if (configuredMin || configuredMax) {
+    const low = Math.min(configuredMin || configuredMax, configuredMax || configuredMin);
+    const high = Math.max(configuredMin || configuredMax, configuredMax || configuredMin);
+    return low === high ? low : Math.round(low + Math.random() * (high - low));
+  }
+  const explicit = parse(explicitWaitMs);
+  if (explicit) return explicit;
+  return 120000;
+}
+
+async function startFollowCooldown(reason = '', explicitWaitMs = 0) {
   const now = Date.now();
   const { followCooldownUntil: existing = 0 } = await ext.storage.local.get(['followCooldownUntil']);
-  const until = Math.max(Number(existing) || 0, now + 120000);
+  const settings = await getSettings().catch(() => ({}));
+  const waitMs = configuredFollowCooldownMs(settings, explicitWaitMs);
+  const until = Math.max(Number(existing) || 0, now + waitMs);
   await ext.storage.local.set({ followCooldownUntil: until });
-  await appendLog(`检测到关注限流，暂停自动关注 2 分钟${reason ? `（${String(reason).slice(0, 120)}）` : ''}`);
+  await appendLog(`检测到关注限流，暂停自动关注约 ${Math.max(1, Math.round(waitMs / 1000))} 秒${reason ? `（${String(reason).slice(0, 120)}）` : ''}`);
   return until;
 }
 
@@ -683,7 +705,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } else if (message.type === 'XEE_GET_STATUS') {
         sendResponse({ ok: true, status: await getStatus() });
       } else if (message.type === 'XEE_FOLLOW_RATE_LIMIT') {
-        const followCooldownUntil = await startFollowCooldown(String(message.reason || ''));
+        const followCooldownUntil = await startFollowCooldown(String(message.reason || ''), Number(message.waitMs) || 0);
         sendResponse({ ok: true, followCooldownUntil });
       } else if (message.type === 'XEE_FX_PROFILE') {
         const profile = await fxFetchProfile(message.handle);
