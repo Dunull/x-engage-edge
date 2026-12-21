@@ -525,6 +525,9 @@ function buildAutomationPatch() {
     autoLike: $('auto-like').checked,
     autoReplyDraft: $('auto-draft').checked,
     chineseOnly: $('chinese-only').checked,
+    // 「按帖子语言回复」开关在自动化分组里，但读取它的是 AI 侧设置；
+    // 切换后需要与其他自动化设置一起保存，否则重新打开设置会恢复为关闭。
+    aiFollowPostLanguage: $('follow-post-language').checked,
     dailyLikeLimit: Math.max(1, Math.min(2000, number('daily-like-limit', 100))),
     dailyReplyLimit: Math.max(1, Math.min(2000, number('daily-reply-limit', 50))),
     ownHandles: $('own-handles').value.trim(),
@@ -649,7 +652,8 @@ function onSettingChanged(id, group, immediate) {
   }
   if (id === 'follow-post-language') {
     syncLanguageOptionState();
-    // 「按帖子语言回复」在 AI 分组、其禁用项在自动化分组，两处需要一起保存。
+    settings.aiFollowPostLanguage = $('follow-post-language').checked;
+    // 开关位于自动化分组，「仅处理中文帖子」的禁用状态也依赖它。
     scheduleAutoSave('automation', true);
     return;
   }
