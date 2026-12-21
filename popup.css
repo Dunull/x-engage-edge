@@ -131,6 +131,13 @@ input::placeholder, textarea::placeholder { color: #b5afb9; }
 .settings-card { margin-top: 10px; padding: 8px 12px 1px; }
 .settings-card .field { margin-top: 8px; }
 .settings-card > p.field-hint { margin: 4px 0 8px; }
+.button-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.button-stack .button { margin-top: 0; }
+.overview-observability .logs-panel { margin-top: 2px; }
+.sub-section { margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.section-subtitle { display: block; margin-bottom: 6px; color: #4c4652; font-size: var(--xee-font-size-11px, 13.2px); font-weight: 700; }
+.logs-panel > div > strong { display: block; margin: 8px 0 2px; color: #5c5661; font-size: var(--xee-font-size-9px, 10.8px); }
+.logs-panel > div > pre { margin-top: 4px; }
 .overview-automation-card .control-row small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .card-title { display: block; padding: 4px 0 0; }
 .high-risk strong { color: #a04b2a; }
@@ -265,4 +272,7 @@ input::placeholder, textarea::placeholder { color: #b5afb9; }
 :root[data-theme="dark"] .diagnostics pre,
 :root[data-theme="dark"] .logs-panel pre { color: #c4bdcb; background: #19181d; }
 :root[data-theme="dark"] .high-risk { background: linear-gradient(90deg, rgba(77,48,34,.42), transparent); }
+:root[data-theme="dark"] .section-subtitle,
+:root[data-theme="dark"] .logs-panel > div > strong { color: #eeeaf2; }
+:root[data-theme="dark"] .sub-section { border-color: var(--line); }
 :root[data-theme="dark"] .safety-note { color: #c09b7e; }

@@ -102,7 +102,7 @@
           if (res?.ok && type === 'XEE_TOGGLE_PAGE_AUTOMATION') {
             postToMain({ type: 'XEE_PAGE_AUTOMATION_SYNC', status: res.status || {} });
           }
-          sendResponse(res || { ok: false, error: '无法读取当前页面的自动化状态。' });
+          sendResponse(res || { ok: false, error: '无法读取当前页面的自动化状态' });
         })
         .catch((e) => sendResponse({ ok: false, error: e.message || String(e) }));
       return true;
@@ -129,7 +129,7 @@
         if (finished) return;
         finished = true;
         cleanup();
-        sendResponse({ ok: false, error: '等待 X 页面检查超时，请确认已登录并刷新 X。' });
+        sendResponse({ ok: false, error: '等待 X 页面检查超时，请确认已登录并刷新 X' });
       }, 18000);
       window.addEventListener('message', onResult);
       postToMain({ type: 'XEE_GROK_CHECK_REQUEST', requestId });
