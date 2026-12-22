@@ -33,6 +33,13 @@
           if (res?.ok) postToMain({ type: 'XEE_PAGE_AUTOMATION_SYNC', status: res.status || {} });
         })
         .catch((e) => console.warn('[XEE bridge] load page automation failed', e));
+    } else if (d.type === 'XEE_PAGE_AUTOMATION_STOP') {
+      // 页面侧主动停止某个本页自动化（例如全自动回复达到「每次运行数量上限」）。
+      ext.runtime.sendMessage({ type: 'XEE_STOP_PAGE_AUTOMATION', feature: String(d.feature || '') })
+        .then((res) => {
+          if (res?.ok) postToMain({ type: 'XEE_PAGE_AUTOMATION_SYNC', status: res.status || {} });
+        })
+        .catch((e) => console.warn('[XEE bridge] stop page automation failed', e));
     } else if (d.type === 'XEE_AI_GENERATE') {
       const requestId = d.requestId || `r${Date.now()}`;
       ext.runtime.sendMessage({ type: 'XEE_AI_GENERATE', payload: d.payload || {} })

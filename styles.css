@@ -145,6 +145,34 @@ a.xee-views-link:not(.x-engagement-button) {
 a.xee-views-link:not(.x-engagement-button):hover { background: rgba(104, 74, 191, .09); }
 a.xee-views-link:focus-visible { outline: 2px solid #8b72e8; outline-offset: 2px; }
 
+/* 互动百分比：显示在每个互动按钮（回复/转推/点赞/收藏）正下方。 */
+.xee-engagement-slot { position: relative; }
+.xee-engagement-percent {
+  position: absolute;
+  left: 50%;
+  top: calc(100% - 1px);
+  transform: translateX(-50%);
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #7d8388;
+  font-size: var(--xee-font-size-9px, 10.8px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  letter-spacing: 0;
+  pointer-events: none;
+  user-select: none;
+  z-index: 2;
+}
+.xee-engagement-percent[data-xee-engagement-percent="like"] { color: #d4728f; }
+.xee-engagement-percent[data-xee-engagement-percent="retweet"] { color: #4f9d7a; }
+.xee-engagement-percent[data-xee-engagement-percent="reply"] { color: #5c8fbe; }
+.xee-engagement-percent[data-xee-engagement-percent="bookmark"] { color: #7c6bb5; }
+html[data-xee-theme="dark"] .xee-engagement-percent { color: #9aa1a9; }
+
 /* Floating current-page leaderboard, styled to match the extension's warm cards
    and violet accent while retaining its draggable, resizable list. */
 .xee-leaderboard,
