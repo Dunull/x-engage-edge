@@ -122,27 +122,25 @@
 
     <section class="tab-panel" id="tab-automation">
       <div class="section-heading"><div><span class="eyebrow">ACTIONS & LIMITS</span><h2>自动化互动</h2></div></div>
-      <div class="settings-card">
+      <div class="settings-card automation-card">
+        <span class="card-title">回复与草稿</span>
         <div class="control-row"><div><strong>回复时自动点赞</strong><small>只点赞当前回复框对应的帖子或评论</small></div><label class="switch"><input id="auto-like" type="checkbox" aria-label="回复时自动点赞"><span></span></label></div>
         <div class="control-row"><div><strong>自动生成回复草稿</strong><small>打开回复框后自动填入一条草稿，不会自动发送</small></div><label class="switch"><input id="auto-draft" type="checkbox"><span></span></label></div>
         <div class="control-row"><div><strong>仅处理中文帖子</strong><small>启用自动草稿时跳过非中文帖子；开启「按帖子语言回复」后不再生效</small></div><label class="switch"><input id="chinese-only" type="checkbox"><span></span></label></div>
         <div class="control-row"><div><strong>按帖子语言回复</strong><small>用帖子被翻译前的原始语言生成回复</small></div><label class="switch"><input id="follow-post-language" type="checkbox"><span></span></label></div>
       </div>
-      <div class="settings-card">
-        <span class="card-title">每日上限</span>
-        <div class="field-grid">
-          <label class="field"><span>自动点赞上限</span><small>仅约束已启用的自动点赞</small><input id="daily-like-limit" type="number" min="1" max="2000" step="1"></label>
-          <label class="field"><span>自动回复上限</span><small>每日累计上限，仅约束全自动回复发送</small><input id="daily-reply-limit" type="number" min="1" max="2000" step="1"></label>
-          <label class="field"><span>全自动回复每次数量</span><small>每次开启全自动回复最多发送的条数，默认 10；与每日上限分开计算</small><input id="full-reply-per-run-limit" type="number" min="1" max="2000" step="1"></label>
+      <div class="settings-card automation-card">
+        <span class="card-title">上限与名单</span>
+        <div class="field-grid three-fields">
+          <label class="field"><span>自动点赞上限</span><small>仅约束自动点赞</small><input id="daily-like-limit" type="number" min="1" max="2000" step="1"></label>
+          <label class="field"><span>自动回复上限</span><small>每日累计上限</small><input id="daily-reply-limit" type="number" min="1" max="2000" step="1"></label>
+          <label class="field"><span>全自动回复每次</span><small>每次开启最多发送</small><input id="full-reply-per-run-limit" type="number" min="1" max="2000" step="1"></label>
+          <label class="field"><span>每次最多取关</span><small>一键取关/回关共用</small><input id="unfollow-max-per-run" type="number" min="1" max="5000" step="1" placeholder="50"></label>
+          <label class="field"><span>自己的 X 用户名</span><small>逗号分隔</small><input id="own-handles" type="text" placeholder="myhandle, other"></label>
+          <label class="field"><span>屏蔽用户 ID</span><small>逗号或换行分隔</small><textarea id="blocked-user-ids" rows="1" spellcheck="false" placeholder="1234567890"></textarea></label>
         </div>
-        <label class="field"><span>自己的 X 用户名</span><small>逗号分隔，用于识别自己的帖子</small><input id="own-handles" type="text" placeholder="例如：myhandle, secondhandle"></label>
-        <label class="field"><span>屏蔽用户 ID</span><small>逗号、分号或换行分隔；命中时跳过自动化</small><textarea id="blocked-user-ids" rows="2" spellcheck="false" placeholder="例如：1234567890, 9876543210"></textarea></label>
       </div>
-      <div class="settings-card">
-        <span class="card-title">一键取关 / 回关</span>
-        <label class="field"><span>每次最多取关人数</span><small>单次最多取关的人数，默认 50；回关沿用同一上限</small><input id="unfollow-max-per-run" type="number" min="1" max="5000" step="1" placeholder="50"></label>
-      </div>
-      <div class="settings-card">
+      <div class="settings-card automation-card">
         <div class="control-row"><div><strong>随机模拟真人节奏</strong><small>按操作次数或空闲间隔插入随机暂停</small></div><label class="switch"><input id="humanize-actions" type="checkbox"><span></span></label></div>
         <div class="field-grid four-fields">
           <label class="field"><span>操作次数 最少</span><input id="human-action-min" type="number" min="1" max="50" step="1"></label>
@@ -150,42 +148,26 @@
           <label class="field"><span>暂停秒数 最少</span><input id="human-pause-min" type="number" min="0.01" max="3600" step="any"></label>
           <label class="field"><span>最多</span><input id="human-pause-max" type="number" min="0.01" max="3600" step="any"></label>
         </div>
-        <div class="field-grid">
-          <label class="field"><span>空闲间隔 最短（秒）</span><input id="human-idle-min" type="number" min="0.01" max="86400" step="any"></label>
-          <label class="field"><span>最长（秒）</span><input id="human-idle-max" type="number" min="0.01" max="86400" step="any"></label>
+        <div class="field-grid four-fields">
+          <label class="field"><span>空闲 最短（秒）</span><input id="human-idle-min" type="number" min="0.01" max="86400" step="any"></label>
+          <label class="field"><span>空闲 最长（秒）</span><input id="human-idle-max" type="number" min="0.01" max="86400" step="any"></label>
+          <label class="field"><span>打开回复框 最短（秒）</span><input id="enter-min" type="number" min="0.01" max="3600" step="any"></label>
+          <label class="field"><span>打开回复框 最长（秒）</span><input id="enter-max" type="number" min="0.01" max="3600" step="any"></label>
+          <label class="field"><span>自动点赞等待 最短（秒）</span><input id="after-reply-like-min" type="number" min="0.01" max="3600" step="any"></label>
+          <label class="field"><span>自动点赞等待 最长（秒）</span><input id="after-reply-like-max" type="number" min="0.01" max="3600" step="any"></label>
+          <label class="field"><span>关注冷却 最短（秒）</span><input id="follow-cooldown-min" type="number" min="1" max="3600" step="any" placeholder="120"></label>
+          <label class="field"><span>关注冷却 最长（秒）</span><input id="follow-cooldown-max" type="number" min="1" max="3600" step="any" placeholder="120"></label>
         </div>
-        <div class="sub-section">
-          <span class="section-subtitle">处理当前帖子时等待（秒）</span>
-          <div class="field-grid">
-            <label class="field"><span>打开回复框 最短</span><input id="enter-min" type="number" min="0.01" max="3600" step="any"></label>
-            <label class="field"><span>最长</span><input id="enter-max" type="number" min="0.01" max="3600" step="any"></label>
-          </div>
-        </div>
-        <div class="sub-section">
-          <span class="section-subtitle">回复时自动点赞等待（秒）</span>
-          <div class="field-grid">
-            <label class="field"><span>最短</span><input id="after-reply-like-min" type="number" min="0.01" max="3600" step="any"></label>
-            <label class="field"><span>最长</span><input id="after-reply-like-max" type="number" min="0.01" max="3600" step="any"></label>
-          </div>
-        </div>
-        <p class="field-hint">实际延迟按 ±20% 随机抖动</p>
+        <p class="field-hint">等待时间按 ±20% 随机抖动；关注冷却在每次触发限流时从该范围随机取值</p>
       </div>
-      <div class="settings-card">
+      <div class="settings-card automation-card">
         <div class="control-row"><div><strong>自动关注</strong><small>只处理当前已显示的用户卡片，不切换页面</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
-        <div class="field-grid">
+        <div class="field-grid four-fields">
           <label class="field"><span>粉丝数低于</span><input id="follow-max-followers" type="number" min="1" max="1000000" step="1" placeholder="5000"></label>
-          <label class="field"><span>关注数/粉丝数 至少（%）</span><input id="follow-min-ratio" type="number" min="0" max="1000" step="1" placeholder="80"></label>
+          <label class="field"><span>关注/粉丝 至少（%）</span><input id="follow-min-ratio" type="number" min="0" max="1000" step="1" placeholder="80"></label>
+          <label class="field"><span>关注间隔（秒）</span><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="0.25"></label>
         </div>
         <p class="field-hint">仅关注个人蓝 V，并过滤明显刷粉或广告简介</p>
-        <label class="field"><span>关注间隔（秒）</span><small>每次操作后等待，按 ±20% 抖动</small><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="0.25"></label>
-        <div class="sub-section">
-          <span class="section-subtitle">关注冷却时间（触发限流后暂停，随机范围）</span>
-          <div class="field-grid">
-            <label class="field"><span>最短（秒）</span><input id="follow-cooldown-min" type="number" min="1" max="3600" step="any" placeholder="120"></label>
-            <label class="field"><span>最长（秒）</span><input id="follow-cooldown-max" type="number" min="1" max="3600" step="any" placeholder="120"></label>
-          </div>
-          <p class="field-hint">每次触发限流从该范围随机选一个时长</p>
-        </div>
         <div class="follow-cooldown" id="follow-cooldown" role="status" aria-live="polite" hidden>未触发关注冷却</div>
       </div>
       <div class="test-result" id="automation-feedback" hidden></div>
@@ -207,10 +189,16 @@
         <span class="card-title">热度徽章</span>
         <p class="field-hint">按统计窗口内的浏览速度显示热度等级；浏览量缺失时显示「热度待获取」</p>
         <div class="field-grid">
-          <label class="field"><span>热度统计窗口（分钟）</span><small>默认 15 分钟；统计窗口内浏览量变化折算为每小时速度</small><input id="heat-window-minutes" type="number" min="1" max="240" step="1"></label>
+          <label class="field"><span>热度统计窗口（分钟）</span><input id="heat-window-minutes" type="number" min="1" max="240" step="1"></label>
           <label class="field"><span>低速阈值（浏览/小时）</span><input id="low-velocity-threshold" type="number" min="0" step="1"></label>
           <label class="field"><span>上升阈值（浏览/小时）</span><input id="trending-threshold" type="number" min="1" step="100"></label>
           <label class="field"><span>爆热阈值（浏览/小时）</span><input id="viral-threshold" type="number" min="1" step="100"></label>
+        </div>
+        <span class="section-subtitle">互动率标签阈值（互动数 ÷ 浏览量，%，达到后显示标签）</span>
+        <div class="field-grid three-fields">
+          <label class="field"><span>高讨论（回复）</span><input id="high-reply-rate" type="number" min="0" step="0.1"></label>
+          <label class="field"><span>高传播（转推）</span><input id="high-retweet-rate" type="number" min="0" step="0.1"></label>
+          <label class="field"><span>高喜爱（点赞）</span><input id="high-like-rate" type="number" min="0" step="0.1"></label>
         </div>
         <label class="field"><span>徽章样式</span><select id="badge-style"><option value="pill-solid">彩色胶囊</option><option value="inline-classic">简洁文字</option><option value="pill-icon">紧凑胶囊</option></select></label>
       </div>

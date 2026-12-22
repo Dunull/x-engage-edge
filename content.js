@@ -9,6 +9,9 @@
     trending: 1000,
     viral: 10000,
     lowVelocityThreshold: 50,
+    highReplyRate: 1,
+    highRetweetRate: 0.5,
+    highLikeRate: 3,
     badgeStyle: 'pill-solid',
     aiProvider: 'x-grok',
     aiModel: 'grok-3-latest',
@@ -24,7 +27,7 @@
     ],
     aiSelectedPromptId: 'default',
     aiTemporaryChat: true,
-    aiFollowPostLanguage: false,
+    aiFollowPostLanguage: true,
     aiReplyCount: 5,
     maxChars: 15,
     uiFontScale: 1.2,
@@ -831,7 +834,14 @@
     const textEl = own('[data-testid="tweetText"]') || own('div[dir="auto"][lang]');
     const readButtonCount = (selector) => {
       const b = own(selector);
-      return parseMetric(b?.getAttribute('aria-label') || b?.textContent) || 0;
+      if (!b) return 0;
+      const aria = b.getAttribute('aria-label');
+      if (aria) return parseMetric(aria) || 0;
+      // 互动百分比徽标以「(1.2%)」内联显示在按钮内，读取数字时需要排除，
+      // 避免把百分比的数字当成互动数。
+      const clone = b.cloneNode(true);
+      clone.querySelectorAll?.('[data-xee-engagement-percent]').forEach((node) => node.remove());
+      return parseMetric(clone.textContent) || 0;
     };
     const groupViews = parseGroupCount(groupLabel, ['views?', '次觀看', '次查看', '次观看', '件の表示', '조회']);
     const hasGroupViewLabel = /views?|次觀看|次查看|次观看|件の表示|조회/i.test(groupLabel);
@@ -1004,9 +1014,13 @@
     const hours = Math.max((Date.now() - created) / 3600000, 0.1);
     const totalVelocity = Number(data.views) / hours;
     const velocity = recentWindowVelocity(data, totalVelocity);
-    const engagementRate = Number(data.views) > 0
-      ? (Number(data.likes || 0) + Number(data.retweets || 0) + Number(data.replies || 0)) / Number(data.views)
+    const views = Number(data.views);
+    const engagementRate = views > 0
+      ? (Number(data.likes || 0) + Number(data.retweets || 0) + Number(data.replies || 0)) / views
       : 0;
+    const replyRate = views > 0 ? Number(data.replies || 0) / views : 0;
+    const retweetRate = views > 0 ? Number(data.retweets || 0) / views : 0;
+    const likeRate = views > 0 ? Number(data.likes || 0) / views : 0;
     const rtRatio = data.likes > 0 ? data.retweets / data.likes : 0;
     const bmRatio = data.likes > 0 ? data.bookmarks / data.likes : 0;
     const score = Math.min(100, Math.round(
@@ -1015,7 +1029,31 @@
       + Math.min(rtRatio / 0.5, 1) * 20
       + Math.min(bmRatio / 0.3, 1) * 15,
     ));
-    return { velocity, score, totalVelocity };
+    return { velocity, score, totalVelocity, replyRate, retweetRate, likeRate };
+  }
+
+  // 互动率标签：回复/转推/点赞分别除以浏览量，阈值以百分比在设置中配置。
+  function engagementRateTags(heat) {
+    if (!heat) return [];
+    const tags = [];
+    const threshold = (value, fallback) => {
+      const configured = Number(value);
+      return Number.isFinite(configured) && configured >= 0 ? configured : fallback;
+    };
+    const percent = (rate) => Math.round(rate * 1000) / 10;
+    const replyThreshold = threshold(settings.highReplyRate, 1);
+    const retweetThreshold = threshold(settings.highRetweetRate, 0.5);
+    const likeThreshold = threshold(settings.highLikeRate, 3);
+    if (heat.replyRate * 100 >= replyThreshold) {
+      tags.push({ key: 'reply', label: '高讨论', rate: percent(heat.replyRate) });
+    }
+    if (heat.retweetRate * 100 >= retweetThreshold) {
+      tags.push({ key: 'retweet', label: '高传播', rate: percent(heat.retweetRate) });
+    }
+    if (heat.likeRate * 100 >= likeThreshold) {
+      tags.push({ key: 'like', label: '高喜爱', rate: percent(heat.likeRate) });
+    }
+    return tags;
   }
 
   function tierFor(velocity) {
@@ -1025,11 +1063,11 @@
     const parsedVelocity = Number(velocity);
     if (velocity !== null && velocity !== undefined
       && Number.isFinite(parsedVelocity) && parsedVelocity <= lowVelocityThreshold) {
-      return { icon: '🥀', label: '低速', tier: 'wilted' };
+      return { icon: '🥀', label: '已停止增长', tier: 'wilted' };
     }
-    if (velocity >= Number(settings.viral || 10000)) return { icon: '🔥', label: '爆热', tier: 'viral' };
-    if (velocity >= Number(settings.trending || 1000)) return { icon: '🚀', label: '上升', tier: 'trending' };
-    return { icon: '🌱', label: '普通', tier: 'normal' };
+    if (velocity >= Number(settings.viral || 10000)) return { icon: '🔥', label: '正在爆发', tier: 'viral' };
+    if (velocity >= Number(settings.trending || 1000)) return { icon: '🚀', label: '持续增长', tier: 'trending' };
+    return { icon: '📉', label: '热度衰退', tier: 'declining' };
   }
 
   const HEADER_MORE_CONTROL_SELECTOR = '[data-testid="caret"], button[data-slot="xds-menu-trigger"], button[data-testid*="caret"], [role="button"][data-testid*="caret"], button[aria-label*="More" i], [role="button"][aria-label*="More" i], button[aria-label*="更多"], [role="button"][aria-label*="更多"]';
@@ -1112,12 +1150,33 @@
       badge.title = `X 尚未在此页面提供浏览量，获取到浏览量后会显示${heatWindowLabel()}的每小时浏览速度`;
     } else {
       const tier = tierFor(heat.velocity);
-      const color = tier.tier === 'viral' ? 'red' : tier.tier === 'trending' ? 'orange' : tier.tier === 'wilted' ? 'wilted' : 'green';
+      const color = tier.tier === 'viral' ? 'red'
+        : tier.tier === 'trending' ? 'orange'
+          : tier.tier === 'wilted' ? 'wilted'
+            : tier.tier === 'declining' ? 'declining' : 'green';
       badge.classList.add(`xee-tier-${tier.tier}`, `xee-badge--${color}`);
       badge.dataset.prefix = tier.icon;
       badge.dataset.velocity = formatCount(heat.velocity);
       badge.textContent = '';
-      badge.title = `${tier.label} · ${formatCount(data.views)} 次浏览 · ${heatWindowLabel()}约 ${formatCount(heat.velocity)} 次浏览/小时 · 热度指数 ${heat.score}/100 · ${formatCount(data.bookmarks || 0)} 书签`;
+      const rateTags = engagementRateTags(heat);
+      if (rateTags.length) {
+        // 互动率标签追加在浏览速度之后（flex order 放在伪元素之后）。
+        const tags = document.createElement('span');
+        tags.className = 'xee-rate-tags';
+        for (const tag of rateTags) {
+          const chip = document.createElement('span');
+          chip.className = 'xee-rate-tag';
+          chip.dataset.xeeRateTag = tag.key;
+          chip.textContent = tag.label;
+          chip.title = `${tag.label}：${tag.key === 'reply' ? '回复' : tag.key === 'retweet' ? '转推' : '点赞'}占浏览量 ${tag.rate}%`;
+          tags.appendChild(chip);
+        }
+        badge.appendChild(tags);
+      }
+      const rateNote = rateTags.length
+        ? ` · ${rateTags.map((tag) => `${tag.label}（${tag.rate}%）`).join(' ')}`
+        : '';
+      badge.title = `${tier.label} · ${formatCount(data.views)} 次浏览 · ${heatWindowLabel()}约 ${formatCount(heat.velocity)} 次浏览/小时 · 热度指数 ${heat.score}/100 · ${formatCount(data.bookmarks || 0)} 书签${rateNote}`;
     }
     return badge;
   }
@@ -1231,12 +1290,6 @@
     pill.replaceChildren(iconWrapper, labelShell);
     control.replaceChildren(pill);
     return control;
-  }
-
-  // 给动作槽位补上定位容器样式，供互动百分比徽标绝对定位在按钮正下方。
-  function ensureEngagementSlot(slot) {
-    if (!slot?.classList || slot === document.body) return;
-    if (!slot.classList.contains('xee-engagement-slot')) slot.classList.add('xee-engagement-slot');
   }
 
   function actionWrapper(point, marker, control) {
@@ -1708,42 +1761,24 @@
     return `${pct >= 100 ? pct.toFixed(0) : pct.toFixed(1)}%`;
   }
 
-  // 在每个互动按钮（回复 / 转推 / 点赞 / 收藏）正下方显示「该动作数 ÷ 浏览量」的百分比。
-  // 徽标绝对定位在按钮槽位内，不改变 X 动作栏的 flex 布局；浏览量缺失或为 0 时显示「—」。
-  function isNestedActionSlot(slot) {
-    // X 新版把四个动作放在同一个 [data-engagement-action] 共用的 flex 行里时，
-    // 槽位不是独立按钮；此时改挂到按钮本身，避免多个百分比叠在同一位置。
-    const tag = String(slot?.tagName || '').toUpperCase();
-    return tag !== 'BUTTON' && tag !== 'A' && slot?.querySelectorAll
-      ? slot.querySelectorAll('[data-engagement-action]').length > 1
-      : false;
-  }
-
+  // 在每个互动按钮（回复 / 转推 / 点赞 / 收藏）的互动数字后面内联显示
+  // 「(该动作数 ÷ 浏览量)」的百分比，用括号包裹并以不同颜色区分动作；
+  // 浏览量缺失或为 0 时显示「(—)」。
   function injectEngagementPercents(article, id, data) {
     const views = data?.views;
     for (const spec of ENGAGEMENT_PERCENT_SPECS) {
       const existing = ownNodes(article, `[data-xee-engagement-percent="${spec.action}"]`)[0] || null;
       const button = actionButton(article, spec.action, spec.legacy);
-      const point = button ? actionInsertionPoint(article, button, spec.action) : null;
-      if (!button || !point?.slot) {
-        if (existing) {
-          const host = existing.parentElement;
-          existing.remove();
-          if (host?.classList?.contains('xee-engagement-slot')
-            && !host.querySelector('[data-xee-engagement-percent]')
-            && !host.querySelector('[data-xee-views-link]')
-            && !host.querySelector('[data-xee-ai-button]')) {
-            host.classList.remove('xee-engagement-slot');
-          }
-        }
+      if (!button) {
+        existing?.remove();
         continue;
       }
-      const slot = isNestedActionSlot(point.slot) ? button : point.slot;
       const count = Math.max(0, Number(data?.[spec.countKey]) || 0);
-      const text = formatEngagementPercent(count, views);
+      const text = `(${formatEngagementPercent(count, views)})`;
+      const exact = formatEngagementPercent(count, views);
       const title = views === null || views === undefined || Number(views) <= 0
         ? `${spec.label}互动占比：X 当前未提供浏览量`
-        : `${spec.label} ${formatCount(count)} / 浏览 ${formatCount(views)}（${text}）`;
+        : `${spec.label} ${formatCount(count)} / 浏览 ${formatCount(views)}（${exact}）`;
       let badge = existing;
       if (!badge) {
         badge = document.createElement('span');
@@ -1751,10 +1786,15 @@
         badge.dataset.xeeEngagementPercent = spec.action;
         badge.setAttribute('aria-hidden', 'false');
       }
-      ensureEngagementSlot(slot);
-      if (badge.parentElement !== slot) slot.appendChild(badge);
+      // 紧跟按钮内的互动数字标签末尾，与按钮数字保持同一行。
+      const labelNode = button.querySelector('[data-xee-action-label]')?.parentElement || null;
+      const host = labelNode || button;
+      if (badge.parentElement !== host || badge.previousElementSibling !== labelNode) {
+        if (labelNode) labelNode.insertAdjacentElement('afterend', badge);
+        else host.appendChild(badge);
+      }
       if (badge.textContent !== text) badge.textContent = text;
-      const ariaLabel = `${spec.label}互动占比 ${text}`;
+      const ariaLabel = `${spec.label}互动占比 ${exact}`;
       if (badge.getAttribute('aria-label') !== ariaLabel) badge.setAttribute('aria-label', ariaLabel);
       if (badge.title !== title) badge.title = title;
       if (badge.dataset.xeePercentAction !== spec.action) badge.dataset.xeePercentAction = spec.action;
@@ -1989,6 +2029,7 @@
         article,
         velocity: heat.velocity,
         views: Number(data.views),
+        rateTags: engagementRateTags(heat),
         handle: String(data.screenName || authorHandle(article) || '').replace(/^@/, ''),
         text: String(data.text || getPostText(article) || '').replace(/\s+/g, ' ').trim(),
         createdAt: data.createdAt || '',
@@ -2059,6 +2100,19 @@
       views.className = 'xee-leaderboard-views';
       views.textContent = `${formatCount(entry.views)} 浏览`;
       metrics.append(velocity, views);
+      if (Array.isArray(entry.rateTags) && entry.rateTags.length) {
+        const tagRow = document.createElement('span');
+        tagRow.className = 'xee-leaderboard-tags';
+        for (const tag of entry.rateTags) {
+          const chip = document.createElement('span');
+          chip.className = 'xee-rate-tag xee-rate-tag--small';
+          chip.dataset.xeeRateTag = tag.key;
+          chip.textContent = tag.label;
+          chip.title = `${tag.label}：占浏览量 ${tag.rate}%`;
+          tagRow.appendChild(chip);
+        }
+        metrics.appendChild(tagRow);
+      }
       row.append(tierIcon, content, metrics);
       row.addEventListener('click', () => jumpToLeaderboardEntry(entry));
       item.appendChild(row);
@@ -2433,9 +2487,11 @@
     copy.className = 'xee-automation-status__copy';
     const title = document.createElement('strong');
     title.textContent = label;
+    const step = document.createElement('span');
+    step.className = 'xee-automation-status__step';
     const detail = document.createElement('span');
     detail.className = 'xee-automation-status__detail';
-    copy.append(title, detail);
+    copy.append(title, step, detail);
     row.append(dot, copy);
     return row;
   }
@@ -2455,10 +2511,33 @@
       heading,
       createAutomationStatusRow('follow', '全自动关注'),
       createAutomationStatusRow('reply', '全自动回复'),
-      createAutomationStatusRow('relation', '一键取关 / 回关'),
+      createAutomationStatusRow('relation', '一键取关'),
     );
     document.body.appendChild(automationStatusEl);
     return automationStatusEl;
+  }
+
+  // 每个自动化流程的步骤表：悬浮窗除了当前阶段文字，还会显示「步骤 n/m · 名称」，
+  // 避免用户等待时以为流程卡死。
+  const AUTOMATION_STEPS = {
+    follow: ['准备与进入种子页', '扫描当前用户卡片', '核对蓝 V 与粉丝数据', '定位目标卡片', '点击关注', '等待平台确认', '下一个种子账号'],
+    reply: ['扫描时间线', '打开待处理帖子', '读取帖子与评论', '生成 AI 回复', '填入回复框', '校验回复内容', '发送回复', '返回时间线'],
+    relation: ['准备账号列表', '定位目标卡片', '点击按钮', '等待确认弹窗', '确认操作', '处理下一个账号'],
+  };
+  const automationStepIndex = { follow: 0, reply: 0, relation: 0 };
+
+  function setAutomationStep(scope, step) {
+    const total = (AUTOMATION_STEPS[scope] || []).length;
+    if (!total) return '';
+    const index = Math.max(1, Math.min(total, Number(step) || 1));
+    automationStepIndex[scope] = index;
+    return `步骤 ${index}/${total} · ${AUTOMATION_STEPS[scope][index - 1]}`;
+  }
+
+  function automationStepLabel(scope) {
+    const steps = AUTOMATION_STEPS[scope] || [];
+    const index = Math.max(1, Math.min(steps.length, Number(automationStepIndex[scope]) || 1));
+    return steps.length ? `步骤 ${index}/${steps.length} · ${steps[index - 1]}` : '';
   }
 
   function followAutomationStatusText() {
@@ -2467,38 +2546,60 @@
       return followAutomationStatusNotice;
     }
     const cooldown = followCooldownRemainingMs();
-    if (cooldown > 0) return `平台冷却中，约 ${Math.ceil(cooldown / 1000)} 秒后继续`;
+    if (cooldown > 0) {
+      setAutomationStep('follow', 6);
+      return `平台冷却中，约 ${Math.ceil(cooldown / 1000)} 秒后继续`;
+    }
     const flow = readFollowFlow();
     if (pageAutomation.autoFollowFull) {
       const seed = seedFollowersPageHandle() || profilePageHandle();
       const followedCount = Array.isArray(flow?.followed) ? flow.followed.length : 0;
+      const processedCount = Array.isArray(flow?.processed) ? flow.processed.length : 0;
+      const seedNote = `种子 ${Array.isArray(flow?.seeds) ? flow.seeds.length : 0} 个`;
       if (seed && flow?.phase === 'seed-page') {
-        return `正在裂变查看 @${seed} 的关注者（${followFilterSummary()}）· 已关注 ${followedCount}`;
+        setAutomationStep('follow', 2);
+        return `正在裂变查看 @${seed} 的关注者（${followFilterSummary()}）· 已关注 ${followedCount} · 已检查 ${processedCount} · ${seedNote}`;
       }
       const waitMs = Math.max(0, Number(flow?.nextAllowedAt || 0) - Date.now());
-      if (waitMs > 0) return `等待约 ${Math.ceil(waitMs / 1000)} 秒后继续裂变随机蓝 V 账号`;
-      return `正在随机裂变蓝 V 账号（${followFilterSummary()}）· 已关注 ${followedCount}`;
+      if (waitMs > 0) {
+        setAutomationStep('follow', 7);
+        return `等待约 ${Math.ceil(waitMs / 1000)} 秒后继续裂变随机蓝 V 账号 · 已关注 ${followedCount} · ${seedNote}`;
+      }
+      setAutomationStep('follow', 1);
+      return `正在随机裂变蓝 V 账号（${followFilterSummary()}）· 已关注 ${followedCount} · ${seedNote}`;
     }
     const waitMs = Math.max(0, nextVisibleFollowAt - Date.now());
-    if (waitMs > 0) return `关注间隔中，约 ${Math.ceil(waitMs / 1000)} 秒后继续`;
+    if (waitMs > 0) {
+      setAutomationStep('follow', 6);
+      return `关注间隔中，约 ${Math.ceil(waitMs / 1000)} 秒后继续`;
+    }
+    setAutomationStep('follow', 2);
     return `正在扫描当前用户列表；仅关注${followFilterSummary()}的账号`;
   }
 
   function fullReplyAutomationStatus(flow) {
+    if (automationStatusNoticeScope === 'reply'
+      && followAutomationStatusNotice && Date.now() < followAutomationStatusNoticeUntil) {
+      return followAutomationStatusNotice;
+    }
     const phase = String(flow?.phase || '');
     const tweetId = flow?.tweetId ? `（帖子 ${flow.tweetId}）` : '';
     const phaseText = {
-      opening: `正在打开待处理帖子${tweetId}`,
-      collecting: `正在读取帖子和评论${tweetId}`,
-      'preparing-reply': `正在生成 AI 回复${tweetId}`,
-      drafting: `正在填入回复框${tweetId}`,
-      drafted: `正在校验回复并准备发送${tweetId}`,
-      submitting: `正在发送回复${tweetId}`,
-      returning: '回复流程已结束，正在返回时间线',
-      'manual-review': `已暂停，需要手动检查：${String(flow?.lastError || '请检查当前帖子和回复框')}`,
+      opening: [`正在打开待处理帖子${tweetId}`, 2],
+      collecting: [`正在读取帖子和评论${tweetId}`, 3],
+      'preparing-reply': [`正在生成 AI 回复${tweetId}`, 4],
+      drafting: [`正在填入回复框${tweetId}`, 5],
+      drafted: [`正在校验回复并准备发送${tweetId}`, 6],
+      submitting: [`正在发送回复${tweetId}`, 7],
+      returning: ['回复流程已结束，正在返回时间线', 8],
+      'manual-review': [`已暂停，需要手动检查：${String(flow?.lastError || '请检查当前帖子和回复框')}`, 6],
     };
-    if (phaseText[phase]) return phaseText[phase];
+    if (phaseText[phase]) {
+      setAutomationStep('reply', phaseText[phase][1]);
+      return phaseText[phase][0];
+    }
     const runProgress = `本次已回复 ${fullReplyRunCount()}/${fullReplyPerRunLimitValue()}`;
+    setAutomationStep('reply', 1);
     return isHomeTimelineRoute()
       ? `正在扫描时间线，寻找符合条件的帖子 · ${runProgress}`
       : `等待返回时间线或恢复当前回复流程 · ${runProgress}`;
@@ -2530,19 +2631,27 @@
     if (showFollow) {
       const cooldown = followCooldownRemainingMs() > 0;
       followRow.dataset.state = cooldown ? 'paused' : 'active';
-      followRow.querySelector('.xee-automation-status__detail').textContent = followAutomationStatusText();
+      const detail = followAutomationStatusText();
+      followRow.querySelector('.xee-automation-status__step').textContent = automationStepLabel('follow');
+      followRow.querySelector('.xee-automation-status__detail').textContent = detail;
     }
     if (showReply) {
       const paused = replyFlow?.phase === 'manual-review';
       replyRow.dataset.state = paused ? 'paused' : 'active';
-      replyRow.querySelector('.xee-automation-status__detail').textContent = fullReplyAutomationStatus(replyFlow);
+      const detail = fullReplyAutomationStatus(replyFlow);
+      replyRow.querySelector('.xee-automation-status__step').textContent = automationStepLabel('reply');
+      replyRow.querySelector('.xee-automation-status__detail').textContent = detail;
     }
     if (showRelation) {
       const phase = String(relationFlowState?.phase || '');
       const paused = (relationFlowUsesFollowCooldown(relationFlowState) && followCooldownRemainingMs() > 0)
         || phase === 'error';
       relationRow.dataset.state = paused ? 'paused' : 'active';
-      relationRow.querySelector('.xee-automation-status__detail').textContent = relationAutomationStatusText(relationFlowState);
+      const spec = RELATION_SPECS[relationFlowState?.feature];
+      relationRow.querySelector('strong').textContent = spec?.label || '一键取关';
+      const detail = relationAutomationStatusText(relationFlowState);
+      relationRow.querySelector('.xee-automation-status__step').textContent = automationStepLabel('relation');
+      relationRow.querySelector('.xee-automation-status__detail').textContent = detail;
     }
   }
 
@@ -4566,7 +4675,8 @@
     const replyLimitOnHome = dailyReplyLimitReached();
     if (replyLimitOnHome) {
       const notice = `已到每日自动回复上限 ${replyLimitOnHome}，全自动回复已暂停`;
-      setFollowAutomationStatusNotice(notice, 8000);
+      setAutomationStep('reply', 1);
+      setAutomationStatusNotice('reply', notice, 8000);
       showToast(notice, 'info');
       if (Date.now() - replyLimitNoticeAt > 60000) {
         replyLimitNoticeAt = Date.now();
@@ -4577,7 +4687,8 @@
     const perRunLimitOnHome = fullReplyPerRunLimitReached();
     if (perRunLimitOnHome) {
       const notice = `已达到每次运行自动回复上限 ${perRunLimitOnHome}，全自动回复已停止本轮；重新开启全自动回复可重置计数`;
-      setFollowAutomationStatusNotice(notice, 8000);
+      setAutomationStep('reply', 8);
+      setAutomationStatusNotice('reply', notice, 8000);
       showToast(notice, 'info');
       if (Date.now() - replyLimitNoticeAt > 60000) {
         replyLimitNoticeAt = Date.now();
@@ -5141,6 +5252,10 @@
       return { ...notConfirmed, skipped: 'unverified' };
     }
     // 先用紫色边框选中目标并滚动到可视区域，再读取并点击按钮。
+    if (fullAutomation) {
+      setAutomationStep('follow', 4);
+      setFollowAutomationStatusNotice(`正在高亮并定位 @${handle} 的关注按钮…`, 12000);
+    }
     try { liveCard.container.scrollIntoView?.({ block: 'center', behavior: 'smooth' }); } catch (_) {}
     const highlighted = highlightRelationCard(handle, { container: liveCard.container, smooth: true });
     if (highlighted) {
@@ -5160,6 +5275,10 @@
 
     const context = { expiresAt: Date.now() + 20000, handle, status: 'pending', rateLimited: false };
     activeFollowRateContext = context;
+    if (fullAutomation) {
+      setAutomationStep('follow', 5);
+      setFollowAutomationStatusNotice(`已点击${action} @${handle}，等待平台确认…`, 12000);
+    }
     button.click();
     const end = Date.now() + 2400;
     while (Date.now() < end) {
@@ -5388,7 +5507,8 @@
     const container = candidate.container || findUserCardContainerOnPage(handle);
     if (!container) return false;
 
-    setFollowAutomationStatusNotice(`正在检查并关注 @${handle}…`, 12000);
+    setAutomationStep('follow', 3);
+    setFollowAutomationStatusNotice(`正在核对 @${handle} 的粉丝数据并准备关注…`, 12000);
     const followResult = await clickFollowButton({ handle, container }, { fullAutomation: pageAutomation.autoFollowFull });
     if (followResult.skipped === 'unverified') {
       markFollowProcessed(flow, handle, 'unverified');
@@ -5400,12 +5520,14 @@
       if (followCooldownRemainingMs() > 0) {
         flow.nextAllowedAt = Math.max(Date.now() + followCooldownRemainingMs(), Number(flow.nextAllowedAt) || 0);
         saveFollowFlow(flow);
-        setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停', 5000);
+        setAutomationStep('follow', 6);
+      setFollowAutomationStatusNotice('平台触发关注冷却，自动关注已暂停', 5000);
         return false;
       }
       flow.nextAllowedAt = Date.now() + 1800;
       saveFollowFlow(flow);
-      setFollowAutomationStatusNotice(`暂未确认对 @${handle} 的操作，将稍后重试`, 5000);
+      setAutomationStep('follow', 6);
+      setFollowAutomationStatusNotice(`暂未确认对 @${handle} 的点击结果，将稍后重试`, 5000);
       return false;
     }
 
@@ -5416,7 +5538,8 @@
       flow.nextAllowedAt = flow.lastFollowAt + followIntervalDelay();
       flow.lastResult = 'followed';
       const action = followResult.action || '关注';
-      setFollowAutomationStatusNotice(`已${action}蓝 V 用户 @${handle}`, 6500);
+      setAutomationStep('follow', 7);
+      setFollowAutomationStatusNotice(`已${action}蓝 V 用户 @${handle}（已关注 ${flow.followed.length} 个，已检查 ${flow.processed.length} 个）`, 6500);
       await recordConfirmedFollow(handle).catch((error) => {
         bridgeSend('XEE_LOG', { line: `已确认${action} @${handle}，但今日关注统计更新失败：${error.message || String(error)}` });
       });
@@ -5492,6 +5615,8 @@
         bridgeSend('XEE_LOG', { line: `裂变：从 @${seed} 的关注者中补充 ${added} 个合格蓝 V 种子` });
       }
     }
+    setAutomationStep('follow', 1);
+    setFollowAutomationStatusNotice(`正在打开 @${seed} 的已验证关注者页面…`, 12000);
     navigateForFollow(`/${seed}/verified_followers`, flow);
     return true;
   }
@@ -5798,6 +5923,7 @@
     const deadline = clickedAt + (want === 'unfollow' ? confirmDelayMs + 6500 : 2600);
     let confirmClicked = false;
     if (want === 'unfollow') {
+      setAutomationStep('relation', 4);
       setRelationAutomationStatusNotice(`已点击取关，${Math.round(confirmDelayMs / 1000 * 10) / 10} 秒后确认 @${handle}…`, 12000);
     }
     const succeeded = () => {
@@ -5817,6 +5943,7 @@
         if (confirm && !confirm.disabled && confirm.getAttribute('aria-disabled') !== 'true') {
           if (Date.now() >= clickedAt + confirmDelayMs) {
             confirmClicked = true;
+            setAutomationStep('relation', 5);
             confirm.click();
             await relationDelay(120);
             continue;
@@ -6098,7 +6225,8 @@
     if (spec.targetIsBlue && !blueV) return { ok: false, skipped: true, reason: 'not-blue-v' };
     if (!spec.targetIsBlue && blueV) return { ok: false, skipped: true, reason: 'is-blue-v' };
 
-    setRelationAutomationStatusNotice(`正在定位 @${handle}…`, 12000);
+    setAutomationStep('relation', 2);
+    setRelationAutomationStatusNotice(`正在定位目标卡片 @${handle}…`, 12000);
     let card = presetCard?.isConnected ? presetCard : findUserCardContainerOnPage(handle);
     if (!card) {
       // 列表是懒加载的：这里会耐心扫描并等待 X 追加更多用户行，
@@ -6141,6 +6269,7 @@
     if (!isVisible(targetButton)) {
       try { targetButton.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
     }
+    setAutomationStep('relation', 3);
     setRelationAutomationStatusNotice(`正在${spec.verb} @${handle}…`, 12000);
     const result = await clickRelationAction(flow, handle, card, spec.want);
     if (result.cancelled) return { ok: false, cancelled: true };
@@ -6391,7 +6520,8 @@
         flow.nextAllowedAt = Date.now() + (spec.want === 'unfollow'
           ? jitterDelay(Math.min(150, configuredTimeMs(settings.followIntervalMs, 250)))
           : followIntervalDelay());
-        setRelationAutomationStatusNotice(`已${spec.verb} @${item.handle}`, 6500);
+        setAutomationStep('relation', 6);
+        setRelationAutomationStatusNotice(`已${spec.verb} @${item.handle}（已处理 ${flow.processedCount} 个，剩余 ${flow.queue.length} 个）`, 6500);
         bridgeSend('XEE_LOG', { line: `${spec.label}：已${spec.verb} @${item.handle}` });
         await recordAutomatedAction({ skipPause: spec.want === 'unfollow' || shouldSkipFollowHumanPause() }).catch(() => {});
         if (!flow.queue.length) {
@@ -6447,27 +6577,42 @@
   }
 
   function relationAutomationStatusText(flow) {
-    if (!flow) return '正在准备…';
+    if (!flow) {
+      setAutomationStep('relation', 1);
+      return '正在准备…';
+    }
     // 关系流程的即时提示（正在取关 / 已取关 / 限流冷却）显示在关系状态行。
     if (automationStatusNoticeScope === 'relation'
       && followAutomationStatusNotice && Date.now() < followAutomationStatusNoticeUntil) {
       return followAutomationStatusNotice;
     }
     const spec = RELATION_SPECS[flow.feature] || RELATION_SPECS.unfollowNonBlueV;
-    if (flow.phase === 'loading') return `${spec.label}：正在获取账号列表并筛选…`;
-    if (flow.phase === 'empty') return `${spec.label}：${spec.empty}`;
-    if (flow.phase === 'error') return `${spec.label}：${flow.lastError || '出错了，请稍后重试'}`;
+    const remaining = Array.isArray(flow.queue) ? flow.queue.length : 0;
+    const processed = Number(flow.processedCount) || 0;
+    const progress = `已处理 ${processed} · 剩余 ${remaining}`;
+    if (flow.phase === 'loading') {
+      setAutomationStep('relation', 1);
+      return `${spec.label}：正在获取账号列表并筛选…`;
+    }
+    if (flow.phase === 'empty') {
+      setAutomationStep('relation', 1);
+      return `${spec.label}：${spec.empty}`;
+    }
+    if (flow.phase === 'error') {
+      return `${spec.label}：${flow.lastError || '出错了，请稍后重试'}`;
+    }
     if (flow.phase === 'done') {
+      setAutomationStep('relation', 6);
       const limitNote = flow.limitReached ? ` · 已达本次上限 ${relationRunLimit()}，再次开启可继续` : '';
       const failedNote = Number(flow.failedCount) ? ` · ${Number(flow.failedCount)} 个未在列表中找到` : '';
-      return `${spec.label}已完成，共${spec.verb} ${Number(flow.processedCount) || 0} 个账号${failedNote}${limitNote}`;
+      return `${spec.label}已完成，共${spec.verb} ${processed} 个账号${failedNote}${limitNote}`;
     }
-    const remaining = Array.isArray(flow.queue) ? flow.queue.length : 0;
     const cooldown = relationFlowUsesFollowCooldown(flow) ? followCooldownRemainingMs() : 0;
     const cooldownText = cooldown > 0 ? ` · 冷却约 ${Math.ceil(cooldown / 1000)} 秒` : '';
     const waiting = Number(flow.nextAllowedAt || 0) > Date.now()
       ? ` · 等待 ${Math.ceil((Number(flow.nextAllowedAt) - Date.now()) / 1000)} 秒` : '';
-    return `${spec.label}：剩余 ${remaining} 个账号${cooldownText}${waiting}`;
+    const listNote = flow.listExhausted ? ' · 已滚到底部，正在回扫确认' : '';
+    return `${spec.label}：${progress}${listNote}${cooldownText}${waiting}`;
   }
 
   async function processVisibleFollowMatches() {
