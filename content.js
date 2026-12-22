@@ -32,6 +32,8 @@
     autoReplyDraft: false,
     dailyLikeLimit: 100,
     dailyReplyLimit: 50,
+    fullReplyPerRunLimit: 10,
+    heatWindowMinutes: 15,
     chineseOnly: true,
     afterReplyLikeWaitMinMs: 2000,
     afterReplyLikeWaitMaxMs: 5000,
@@ -138,7 +140,10 @@
       unfollowNonBlueV: status?.unfollowNonBlueV === true,
       followBlueFollowers: status?.followBlueFollowers === true,
     };
-    if (!previous.autoReplyFull && pageAutomation.autoReplyFull) interruptAutomaticReplyDrafts();
+    if (!previous.autoReplyFull && pageAutomation.autoReplyFull) {
+      interruptAutomaticReplyDrafts();
+      ensureFullReplyRunStarted();
+    }
     if (previous.autoFollowFull !== pageAutomation.autoFollowFull
       || previous.unfollowNonBlueV !== pageAutomation.unfollowNonBlueV
       || previous.followBlueFollowers !== pageAutomation.followBlueFollowers) startAutomationLoop();
@@ -149,6 +154,7 @@
     if (!previous.unfollowNonBlueV && pageAutomation.unfollowNonBlueV) startRelationFlow('unfollowNonBlueV');
     if (!previous.followBlueFollowers && pageAutomation.followBlueFollowers) startRelationFlow('followBlueFollowers');
     if (previous.autoReplyFull && !pageAutomation.autoReplyFull) {
+      endFullReplyRunCounter();
       const flow = readFullReplyFlow();
       if (flow && ['opening', 'collecting', 'preparing-reply', 'drafting', 'drafted'].includes(flow.phase)) {
         flow.phase = 'manual-review';
@@ -861,11 +867,12 @@
     return Math.round(n).toLocaleString();
   }
 
-  // 浏览量历史快照：用于估算「最近一小时」的浏览增量，而不是用
-  // 总浏览量 ÷ 发帖时长。每个帖子只保留最近 3 小时内的采样点（最多 40 个），
+  // 浏览量历史快照：用于估算「统计窗口内」的浏览增量，而不是用
+  // 总浏览量 ÷ 发帖时长。统计窗口默认 15 分钟，可在设置中调整（1–240 分钟）；
+  // 速度仍折算为每小时浏览量，因此热度阈值保持「浏览/小时」的单位不变。
+  // 每个帖子只保留最近 3 小时（或窗口的 2 倍，取较大者）内的采样点（最多 80 个），
   // 同时写入 localStorage，页面刷新后仍可继续计算。
   const HEAT_HISTORY_KEY = 'xee-heat-history-v1';
-  const HEAT_HISTORY_WINDOW_MS = 60 * 60 * 1000;
   const HEAT_HISTORY_MAX_AGE_MS = 3 * 60 * 60 * 1000;
   const HEAT_HISTORY_MAX_ENTRIES = 800;
   const HEAT_HISTORY_MIN_SPAN_MS = 2 * 60 * 1000;
@@ -873,12 +880,34 @@
   let heatHistoryLoaded = false;
   let heatHistorySaveTimer = null;
 
+  function heatWindowMinutes() {
+    const raw = Number(settings.heatWindowMinutes);
+    return Number.isFinite(raw) && raw >= 1 ? Math.min(240, Math.round(raw)) : 15;
+  }
+
+  function heatWindowMs() {
+    return heatWindowMinutes() * 60 * 1000;
+  }
+
+  function heatWindowLabel() {
+    return `最近 ${heatWindowMinutes()} 分钟`;
+  }
+
+  function heatHistoryMaxAgeMs() {
+    return Math.max(HEAT_HISTORY_MAX_AGE_MS, heatWindowMs() * 2);
+  }
+
+  function heatMinSpanMs() {
+    return Math.max(10000, Math.min(heatWindowMs() / 4, HEAT_HISTORY_MIN_SPAN_MS));
+  }
+
   function loadHeatHistory() {
     if (heatHistoryLoaded) return heatHistoryStore;
     heatHistoryLoaded = true;
     try {
       const raw = JSON.parse(localStorage.getItem(HEAT_HISTORY_KEY) || 'null');
       const now = Date.now();
+      const maxAge = heatHistoryMaxAgeMs();
       if (raw && typeof raw === 'object') {
         for (const [id, points] of Object.entries(raw)) {
           if (!Array.isArray(points)) continue;
@@ -886,7 +915,7 @@
             .filter((point) => Array.isArray(point)
               && Number.isFinite(Number(point[0]))
               && Number.isFinite(Number(point[1]))
-              && now - Number(point[0]) <= HEAT_HISTORY_MAX_AGE_MS)
+              && now - Number(point[0]) <= maxAge)
             .map((point) => [Number(point[0]), Number(point[1])]);
           if (kept.length) heatHistoryStore.set(String(id), kept);
         }
@@ -898,8 +927,9 @@
   function persistHeatHistory() {
     try {
       const now = Date.now();
+      const maxAge = heatHistoryMaxAgeMs();
       const entries = Array.from(heatHistoryStore.entries())
-        .map(([id, points]) => [id, points.filter((point) => now - point[0] <= HEAT_HISTORY_MAX_AGE_MS)])
+        .map(([id, points]) => [id, points.filter((point) => now - point[0] <= maxAge)])
         .filter((entry) => entry[1].length)
         .sort((a, b) => Number(b[1][b[1].length - 1][0]) - Number(a[1][a[1].length - 1][0]))
         .slice(0, HEAT_HISTORY_MAX_ENTRIES);
@@ -933,27 +963,28 @@
     // 仅在首次看到帖子或浏览量发生变化时记录采样点。
     if (last && last[1] === views) return;
     points.push([now, views]);
-    const cutoff = now - HEAT_HISTORY_MAX_AGE_MS;
-    history.set(id, points.filter((point) => point[0] >= cutoff).slice(-40));
+    const cutoff = now - heatHistoryMaxAgeMs();
+    history.set(id, points.filter((point) => point[0] >= cutoff).slice(-80));
     saveHeatHistorySoon();
   }
 
-  // 估算最近 1 小时的浏览速度：
-  // 1) 帖子发布不足 1 小时：平均速度本身就是最近一小时速度；
-  // 2) 有至少 2 分钟跨度的浏览量历史：用窗口内最早的采样点作基线，
+  // 估算统计窗口内的浏览速度（结果仍折算为每小时浏览量）：
+  // 1) 帖子发布不足一个统计窗口：平均速度本身就是窗口内速度；
+  // 2) 有足够跨度的浏览量历史：用窗口起点附近的采样点作基线，
   //    以（浏览量增量 ÷ 采样跨度小时数）估算；
   // 3) 没有足够历史：回退到原来的「总浏览量 ÷ 发帖时长」。
-  function recentHourVelocity(data, totalVelocity) {
+  function recentWindowVelocity(data, totalVelocity) {
     const now = Date.now();
     recordHeatSample(data);
+    const windowMs = heatWindowMs();
     const created = new Date(data.createdAt).getTime();
     const ageMs = Number.isFinite(created) ? Math.max(0, now - created) : Infinity;
-    if (ageMs <= HEAT_HISTORY_WINDOW_MS) return totalVelocity;
+    if (ageMs <= windowMs) return totalVelocity;
     const id = data?.id ? String(data.id) : '';
     const points = id ? (loadHeatHistory().get(id) || []) : [];
     if (points.length < 2) return totalVelocity;
     const latest = points[points.length - 1];
-    const windowStart = latest[0] - HEAT_HISTORY_WINDOW_MS;
+    const windowStart = latest[0] - windowMs;
     // 找到窗口起点之前最近的采样点；没有则用最早采样点。
     let baseline = points[0];
     for (const point of points) {
@@ -962,7 +993,7 @@
     }
     const spanMs = latest[0] - baseline[0];
     const deltaViews = latest[1] - baseline[1];
-    if (!(spanMs >= HEAT_HISTORY_MIN_SPAN_MS) || !Number.isFinite(deltaViews)) return totalVelocity;
+    if (!(spanMs >= heatMinSpanMs()) || !Number.isFinite(deltaViews)) return totalVelocity;
     return Math.max(0, deltaViews) / (spanMs / 3600000);
   }
 
@@ -972,7 +1003,7 @@
     if (!Number.isFinite(created)) return null;
     const hours = Math.max((Date.now() - created) / 3600000, 0.1);
     const totalVelocity = Number(data.views) / hours;
-    const velocity = recentHourVelocity(data, totalVelocity);
+    const velocity = recentWindowVelocity(data, totalVelocity);
     const engagementRate = Number(data.views) > 0
       ? (Number(data.likes || 0) + Number(data.retweets || 0) + Number(data.replies || 0)) / Number(data.views)
       : 0;
@@ -1078,7 +1109,7 @@
       delete badge.dataset.prefix;
       delete badge.dataset.velocity;
       badge.textContent = '热度待获取';
-      badge.title = 'X 尚未在此页面提供浏览量，获取到浏览量后会显示每小时浏览速度';
+      badge.title = `X 尚未在此页面提供浏览量，获取到浏览量后会显示${heatWindowLabel()}的每小时浏览速度`;
     } else {
       const tier = tierFor(heat.velocity);
       const color = tier.tier === 'viral' ? 'red' : tier.tier === 'trending' ? 'orange' : tier.tier === 'wilted' ? 'wilted' : 'green';
@@ -1086,7 +1117,7 @@
       badge.dataset.prefix = tier.icon;
       badge.dataset.velocity = formatCount(heat.velocity);
       badge.textContent = '';
-      badge.title = `${tier.label} · ${formatCount(data.views)} 次浏览 · 最近一小时约 ${formatCount(heat.velocity)} 次浏览/小时 · 热度指数 ${heat.score}/100 · ${formatCount(data.bookmarks || 0)} 书签`;
+      badge.title = `${tier.label} · ${formatCount(data.views)} 次浏览 · ${heatWindowLabel()}约 ${formatCount(heat.velocity)} 次浏览/小时 · 热度指数 ${heat.score}/100 · ${formatCount(data.bookmarks || 0)} 书签`;
     }
     return badge;
   }
@@ -1200,6 +1231,12 @@
     pill.replaceChildren(iconWrapper, labelShell);
     control.replaceChildren(pill);
     return control;
+  }
+
+  // 给动作槽位补上定位容器样式，供互动百分比徽标绝对定位在按钮正下方。
+  function ensureEngagementSlot(slot) {
+    if (!slot?.classList || slot === document.body) return;
+    if (!slot.classList.contains('xee-engagement-slot')) slot.classList.add('xee-engagement-slot');
   }
 
   function actionWrapper(point, marker, control) {
@@ -1654,6 +1691,76 @@
     }
   }
 
+  const ENGAGEMENT_PERCENT_SPECS = [
+    { action: 'reply', label: '回复', countKey: 'replies', legacy: 'button[data-testid="reply"]' },
+    { action: 'retweet', label: '转推', countKey: 'retweets', legacy: 'button[data-testid="retweet"], button[data-testid="unretweet"]' },
+    { action: 'like', label: '点赞', countKey: 'likes', legacy: 'button[data-testid="like"], button[data-testid="unlike"]' },
+    { action: 'bookmark', label: '收藏', countKey: 'bookmarks', legacy: 'button[data-testid="bookmark"], button[data-testid="removeBookmark"]' },
+  ];
+
+  function formatEngagementPercent(count, views) {
+    const totalViews = Number(views);
+    if (views === null || views === undefined || !Number.isFinite(totalViews) || totalViews <= 0) return '—';
+    const actionCount = Math.max(0, Number(count) || 0);
+    if (actionCount === 0) return '0%';
+    const pct = (actionCount / totalViews) * 100;
+    if (pct < 0.1) return '<0.1%';
+    return `${pct >= 100 ? pct.toFixed(0) : pct.toFixed(1)}%`;
+  }
+
+  // 在每个互动按钮（回复 / 转推 / 点赞 / 收藏）正下方显示「该动作数 ÷ 浏览量」的百分比。
+  // 徽标绝对定位在按钮槽位内，不改变 X 动作栏的 flex 布局；浏览量缺失或为 0 时显示「—」。
+  function isNestedActionSlot(slot) {
+    // X 新版把四个动作放在同一个 [data-engagement-action] 共用的 flex 行里时，
+    // 槽位不是独立按钮；此时改挂到按钮本身，避免多个百分比叠在同一位置。
+    const tag = String(slot?.tagName || '').toUpperCase();
+    return tag !== 'BUTTON' && tag !== 'A' && slot?.querySelectorAll
+      ? slot.querySelectorAll('[data-engagement-action]').length > 1
+      : false;
+  }
+
+  function injectEngagementPercents(article, id, data) {
+    const views = data?.views;
+    for (const spec of ENGAGEMENT_PERCENT_SPECS) {
+      const existing = ownNodes(article, `[data-xee-engagement-percent="${spec.action}"]`)[0] || null;
+      const button = actionButton(article, spec.action, spec.legacy);
+      const point = button ? actionInsertionPoint(article, button, spec.action) : null;
+      if (!button || !point?.slot) {
+        if (existing) {
+          const host = existing.parentElement;
+          existing.remove();
+          if (host?.classList?.contains('xee-engagement-slot')
+            && !host.querySelector('[data-xee-engagement-percent]')
+            && !host.querySelector('[data-xee-views-link]')
+            && !host.querySelector('[data-xee-ai-button]')) {
+            host.classList.remove('xee-engagement-slot');
+          }
+        }
+        continue;
+      }
+      const slot = isNestedActionSlot(point.slot) ? button : point.slot;
+      const count = Math.max(0, Number(data?.[spec.countKey]) || 0);
+      const text = formatEngagementPercent(count, views);
+      const title = views === null || views === undefined || Number(views) <= 0
+        ? `${spec.label}互动占比：X 当前未提供浏览量`
+        : `${spec.label} ${formatCount(count)} / 浏览 ${formatCount(views)}（${text}）`;
+      let badge = existing;
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'xee-engagement-percent';
+        badge.dataset.xeeEngagementPercent = spec.action;
+        badge.setAttribute('aria-hidden', 'false');
+      }
+      ensureEngagementSlot(slot);
+      if (badge.parentElement !== slot) slot.appendChild(badge);
+      if (badge.textContent !== text) badge.textContent = text;
+      const ariaLabel = `${spec.label}互动占比 ${text}`;
+      if (badge.getAttribute('aria-label') !== ariaLabel) badge.setAttribute('aria-label', ariaLabel);
+      if (badge.title !== title) badge.title = title;
+      if (badge.dataset.xeePercentAction !== spec.action) badge.dataset.xeePercentAction = spec.action;
+    }
+  }
+
   function renderArticle(article) {
     if (!(article instanceof HTMLElement) || !article.isConnected) return;
     const id = getTweetId(article);
@@ -1671,6 +1778,7 @@
     }
     injectAiButton(article);
     injectViewsAction(article, id, data);
+    injectEngagementPercents(article, id, data);
     scheduleLeaderboardRender();
   }
 
@@ -1746,7 +1854,7 @@
       <header class="xee-leaderboard-head">
         <div class="xee-leaderboard-heading">
           <strong>本页热榜</strong>
-          <span>按最近一小时浏览速度排序</span>
+          <span class="xee-leaderboard-subtitle">按最近浏览速度排序</span>
         </div>
         <span class="xee-leaderboard-count" aria-live="polite"></span>
         <button class="xee-leaderboard-back" type="button" aria-label="返回之前的滚动位置" title="返回之前的滚动位置" hidden>↶</button>
@@ -1758,6 +1866,8 @@
       <div class="xee-leaderboard-resize" role="separator" aria-orientation="horizontal" aria-label="拖动调整热榜高度" title="上下拖动调整热榜高度"></div>
     `;
     document.body.appendChild(leaderboardEl);
+    const subtitle = leaderboardEl.querySelector('.xee-leaderboard-subtitle');
+    if (subtitle) subtitle.textContent = `按${heatWindowLabel()}浏览速度排序`;
 
     const collapse = leaderboardEl.querySelector('.xee-leaderboard-collapse');
     collapse.addEventListener('click', () => {
@@ -1924,7 +2034,7 @@
       row.className = `xee-leaderboard-row xee-leaderboard-row--${tier.tier}`;
       row.dataset.tweetId = entry.id;
       if (entry.id === leaderboardSelectedTweetId) row.classList.add('xee-leaderboard-row--selected');
-      row.setAttribute('aria-label', `${entry.handle ? `@${entry.handle}` : '未知作者'}，${tier.label}，最近一小时约 ${formatCount(entry.velocity)} 次浏览每小时，点击定位帖子`);
+      row.setAttribute('aria-label', `${entry.handle ? `@${entry.handle}` : '未知作者'}，${tier.label}，${heatWindowLabel()}约 ${formatCount(entry.velocity)} 次浏览每小时，点击定位帖子`);
 
       const tierIcon = document.createElement('span');
       tierIcon.className = 'xee-leaderboard-tier-icon';
@@ -2388,9 +2498,10 @@
       'manual-review': `已暂停，需要手动检查：${String(flow?.lastError || '请检查当前帖子和回复框')}`,
     };
     if (phaseText[phase]) return phaseText[phase];
+    const runProgress = `本次已回复 ${fullReplyRunCount()}/${fullReplyPerRunLimitValue()}`;
     return isHomeTimelineRoute()
-      ? '正在扫描时间线，寻找符合条件的帖子'
-      : '等待返回时间线或恢复当前回复流程';
+      ? `正在扫描时间线，寻找符合条件的帖子 · ${runProgress}`
+      : `等待返回时间线或恢复当前回复流程 · ${runProgress}`;
   }
 
   function updateAutomationStatus() {
@@ -2481,6 +2592,9 @@
   function normalizeReplyContent(value) {
     return String(value ?? '')
       .normalize('NFC')
+      // X 的 contenteditable 常带有零宽空格/不可见控制符；发布后的正文不会
+      // 保留它们，比较回复内容时必须先剔除，否则已成功发送的回复会被判为不匹配。
+      .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, '')
       .replace(/[\u00a0\u202f]/g, ' ')
       .replace(/\r\n?/g, '\n')
       .replace(/\s+/g, ' ')
@@ -3678,6 +3792,81 @@
 
   const FULL_REPLY_FLOW_STORAGE_KEY = 'xee-auto-reply-flow-v1';
   const FULL_REPLY_VISITED_STORAGE_KEY = 'xee-auto-reply-visited-v1';
+  const FULL_REPLY_RUN_STORAGE_KEY = 'xee-auto-reply-run-v1';
+
+  function readFullReplyRun() {
+    try {
+      const run = JSON.parse(sessionStorage.getItem(FULL_REPLY_RUN_STORAGE_KEY) || 'null');
+      if (run && typeof run === 'object') {
+        return {
+          count: Math.max(0, Number(run.count) || 0),
+          startedAt: Number(run.startedAt) || 0,
+          active: run.active === true,
+        };
+      }
+    } catch (_) {}
+    return { count: 0, startedAt: 0, active: false };
+  }
+
+  function saveFullReplyRun(run) {
+    try { sessionStorage.setItem(FULL_REPLY_RUN_STORAGE_KEY, JSON.stringify(run)); } catch (_) {}
+  }
+
+  // 仅在「上一次开启期间的计数已结束」时清零；页面跳转/刷新后同一轮运行仍继续累计。
+  function resetFullReplyRunCounter() {
+    saveFullReplyRun({ count: 0, startedAt: Date.now(), active: true });
+  }
+
+  function ensureFullReplyRunStarted() {
+    const run = readFullReplyRun();
+    if (run.active) return run;
+    resetFullReplyRunCounter();
+    return readFullReplyRun();
+  }
+
+  function endFullReplyRunCounter() {
+    const run = readFullReplyRun();
+    if (!run.active) return;
+    saveFullReplyRun({ ...run, active: false });
+  }
+
+  function fullReplyRunCount() {
+    return readFullReplyRun().count;
+  }
+
+  function noteFullReplyRunSent() {
+    const run = ensureFullReplyRunStarted();
+    run.count += 1;
+    run.active = true;
+    if (!run.startedAt) run.startedAt = Date.now();
+    saveFullReplyRun(run);
+    return run.count;
+  }
+
+  function fullReplyPerRunLimitValue() {
+    const raw = Number(settings.fullReplyPerRunLimit);
+    return Number.isFinite(raw) && raw >= 1 ? Math.min(2000, Math.floor(raw)) : 10;
+  }
+
+  // 返回已到达每次运行上限时的上限值；未到达返回 0。
+  function fullReplyPerRunLimitReached() {
+    const limit = fullReplyPerRunLimitValue();
+    return fullReplyRunCount() >= limit ? limit : 0;
+  }
+
+  // 达到每次运行上限后停止本轮并关闭当前标签页的全自动回复开关，
+  // 避免 HOME 页每轮 tick 都重复提示；用户重新开启时会重置计数。
+  function stopFullAutoReplyForPerRunLimit(limit) {
+    endFullReplyRunCounter();
+    const flow = readFullReplyFlow();
+    if (flow) {
+      flow.phase = 'manual-review';
+      flow.lastError = `已达到每次运行自动回复上限（${limit} 条）`;
+      saveFullReplyFlow(flow);
+    }
+    bridgeSend('XEE_PAGE_AUTOMATION_STOP', { feature: 'autoReplyFull' });
+    bridgeSend('XEE_LOG', { line: `已达到每次运行自动回复上限 ${limit}，停止当前标签页的全自动回复` });
+  }
   const FULL_REPLY_HOME_URL = 'https://x.com/home';
   let nextFullReplyHomeScrollAt = 0;
 
@@ -3889,15 +4078,31 @@
     return stableAtTimeout ? comments : [];
   }
 
-  function matchesOwnHandle(handle, ownHandles) {
+  function ownHandleMatchState(handle, ownHandles) {
     const normalizedHandle = String(handle || '').replace(/^@/, '').toLowerCase();
-    if (!normalizedHandle) return false;
-    // If the logged-in handle cannot be detected (e.g. narrow layout or a
-    // modal without the sidebar profile link), do not block confirmation of a
-    // reply we just submitted; the exact text + fresh timestamp + thread link
-    // checks below still prevent duplicate-send mistakes.
-    if (!ownHandles.size) return true;
-    return ownHandles.has(normalizedHandle);
+    // 无法读取作者（或未配置自己的用户名）时视为「未知」而不是失败：
+    // 新回复的正文、线程归属与时间戳已经能可靠区分是否为我们刚发送的回复。
+    if (!normalizedHandle) return 'unknown';
+    if (!ownHandles.size) return 'unknown';
+    return ownHandles.has(normalizedHandle) ? 'match' : 'other';
+  }
+
+  function matchesOwnHandle(handle, ownHandles) {
+    // 只排除明确的「其他账号」，未知或未配置时放行，避免已成功发送却报错。
+    return ownHandleMatchState(handle, ownHandles) !== 'other';
+  }
+
+  // 发布后的回复正文可能保留开头 @ 提及（X 的 CreateTweet 响应与推文正文都会带上
+  // 「@作者 」前缀），而回复框里的草稿已被清理过提及；比较前先去掉这部分前缀。
+  function stripLeadingReplyMentions(value) {
+    return String(value || '').replace(/^(?:@[A-Za-z0-9_]{1,15}\s+)+/u, '').trim();
+  }
+
+  function replyContentMatches(published, expectedNormalized) {
+    const actual = normalizeReplyContent(published);
+    if (!actual || !expectedNormalized) return false;
+    if (actual === expectedNormalized) return true;
+    return normalizeReplyContent(stripLeadingReplyMentions(actual)) === expectedNormalized;
   }
 
   function publishedOwnReplyMatches(tweetId, replyText) {
@@ -3912,7 +4117,7 @@
     const considerReply = (id, data, text, handle, { domArticle = null } = {}) => {
       const replyId = String(id || '');
       if (!replyId || seenIds.has(replyId) || replyId === targetId) return;
-      if (normalizeReplyContent(text || data?.text) !== expected) return;
+      if (!replyContentMatches(text || data?.text, expected)) return;
       if (!matchesOwnHandle(handle, ownHandles)) return;
       const replyTo = String(data?.replyToTweetId || '');
       const conversation = String(data?.conversationId || '');
@@ -3974,40 +4179,60 @@
     const targetId = String(tweetId);
     const ownHandles = ownHandleSet();
     for (const [id, data] of recentCreatedTweetIds) {
-      if (knownIds.has(id)) continue;
-      if (normalizeReplyContent(data?.text) !== expected) continue;
+      const replyId = String(id);
+      if (knownIds.has(replyId) || replyId === targetId) continue;
+      if (!replyContentMatches(data?.text, expected)) continue;
       if (!matchesOwnHandle(data?.screenName, ownHandles)) continue;
-      const related = String(data?.replyToTweetId || '') === targetId
-        || String(data?.conversationId || '') === targetId;
-      if (!related) continue;
       const notedAt = Number(data?.notedAt) || 0;
       if (notedAt && notedAt < submittedAt - 5000) continue;
-      return id;
+      const replyTo = String(data?.replyToTweetId || '');
+      const conversation = String(data?.conversationId || '');
+      let related = replyTo === targetId || conversation === targetId;
+      if (!related && !replyTo && !conversation) {
+        // CreateTweet 偶尔不返回线程字段（或解析不到）；只在响应确实产生于
+        // 点击发送之后、且正文完全一致时放行，避免误判成历史回复。
+        related = Boolean(notedAt && notedAt >= submittedAt - 1000);
+      }
+      if (!related) continue;
+      return replyId;
     }
     return null;
   }
 
-  async function waitForAutoReplySent(tweetId, replyText, previousReplyIds, submittedAt, timeoutMs = 20000) {
+  function autoReplyComposerStillHasText(replyText) {
+    const expected = normalizeReplyContent(replyText);
+    if (!expected) return false;
+    return Array.from(document.querySelectorAll(REPLY_EDITOR_SELECTOR)).some((editor) => (
+      editorVisible(editor) && normalizeReplyContent(replyEditorText(editor)) === expected
+    ));
+  }
+
+  async function waitForAutoReplySent(tweetId, replyText, previousReplyIds, submittedAt, timeoutMs = 30000) {
     const knownIds = previousReplyIds instanceof Set ? previousReplyIds : new Set();
-    const end = Date.now() + timeoutMs;
+    let end = Date.now() + timeoutMs;
+    let composerClearedAt = 0;
+    const freshDomReply = () => publishedOwnReplyMatches(tweetId, replyText).find((reply) => (
+      !knownIds.has(reply.id)
+      && (reply.createdAt > 0 ? reply.createdAt >= submittedAt - 5000 : true)
+    ));
     while (Date.now() < end) {
       // 1. Strongest signal: X accepted the reply and returned a new
       //    CreateTweet payload authored by us, in this thread, matching text.
       const networkId = createdReplyMatches(tweetId, replyText, knownIds, submittedAt);
       if (networkId) return true;
-      // 2. Rendered confirmation, tolerant of missing reply metadata when the
-      //    reply is visibly inside the target's own thread/detail page.
-      const submittedReply = publishedOwnReplyMatches(tweetId, replyText).find((reply) => (
-        !knownIds.has(reply.id)
-        && reply.createdAt > 0
-        && reply.createdAt >= submittedAt - 5000
-      ));
-      // An empty or closed composer is not proof that X accepted the reply.
-      // Require a newly rendered, authored, text-matching reply tied to this thread.
-      if (submittedReply) return true;
+      // 2. Rendered confirmation, tolerant of missing reply metadata and of
+      //    replies whose timestamp cannot be parsed (new id + exact text +
+      //    own/unknown author + thread placement are enough).
+      if (freshDomReply()) return true;
+      // 3. 回复框已清空/关闭说明 X 已接受提交；给网络回执与时间线渲染多留一点
+      //    时间，然后再判定一次，避免刚发送成功就误报「发送状态无法确认」。
+      if (!composerClearedAt && !autoReplyComposerStillHasText(replyText)) {
+        composerClearedAt = Date.now();
+        end = Math.max(end, composerClearedAt + 20000);
+      }
       await new Promise((resolve) => setTimeout(resolve, 260));
     }
-    return false;
+    return Boolean(createdReplyMatches(tweetId, replyText, knownIds, submittedAt) || freshDomReply());
   }
 
   async function fullAutoLikeTarget(article, { deferPause = false, flow = null, skipStepWait = false } = {}) {
@@ -4241,12 +4466,19 @@
         beginFullReplyReturn(flow, { manualReview: true, message: `已达到每日自动回复上限（${replyLimitBeforeSend} 条）；回复未发送，草稿保留，请检查` });
         return false;
       }
+      const perRunLimitBeforeSend = fullReplyPerRunLimitReached();
+      if (perRunLimitBeforeSend) {
+        bridgeSend('XEE_LOG', { line: `已到本次运行自动回复数量上限 ${perRunLimitBeforeSend}，回复未发送` });
+        stopFullAutoReplyForPerRunLimit(perRunLimitBeforeSend);
+        beginFullReplyReturn(flow, { message: `已达到每次运行自动回复上限（${perRunLimitBeforeSend} 条），已返回主页并停止本轮` });
+        return true;
+      }
       const submittedAt = Date.now();
       const previousReplyIds = new Set([
         ...findPublishedOwnReplyIds(tweetId, replyText),
         ...Array.from(recentCreatedTweetIds.keys()).filter((id) => {
           const item = recentCreatedTweetIds.get(id);
-          return normalizeReplyContent(item?.text) === normalizeReplyContent(replyText);
+          return replyContentMatches(item?.text, normalizeReplyContent(replyText));
         }),
       ]);
       if (submitButton && !composerSubmitDisabled(submitButton)) {
@@ -4280,8 +4512,9 @@
         doneCache.set(`${tweetId}:reply`, true);
         await requestBridge('XEE_MARK_DONE', { tweetId, kind: 'reply' }, 8000);
       }
+      const runSentCount = noteFullReplyRunSent();
       const usedCommentCount = Math.max(comments.length, Number(flow.commentCount) || 0);
-      bridgeSend('XEE_LOG', { line: `全自动回复已发送到帖子 ${tweetId}；提示上下文包含 ${usedCommentCount} 条非广告评论` });
+      bridgeSend('XEE_LOG', { line: `全自动回复已发送到帖子 ${tweetId}（本次运行第 ${runSentCount}/${fullReplyPerRunLimitValue()} 条）；提示上下文包含 ${usedCommentCount} 条非广告评论` });
       await recordAutomatedAction({ deferPause: true, flow });
       if (pageAutomation.autoReplyFull && flow.likeOrder === 'after' && settings.autoLike) {
         await fullAutoLikeTarget(article, { deferPause: true, flow, skipStepWait: true });
@@ -4339,6 +4572,18 @@
         replyLimitNoticeAt = Date.now();
         bridgeSend('XEE_LOG', { line: `已到每日自动回复上限 ${replyLimitOnHome}，全自动回复暂停` });
       }
+      return false;
+    }
+    const perRunLimitOnHome = fullReplyPerRunLimitReached();
+    if (perRunLimitOnHome) {
+      const notice = `已达到每次运行自动回复上限 ${perRunLimitOnHome}，全自动回复已停止本轮；重新开启全自动回复可重置计数`;
+      setFollowAutomationStatusNotice(notice, 8000);
+      showToast(notice, 'info');
+      if (Date.now() - replyLimitNoticeAt > 60000) {
+        replyLimitNoticeAt = Date.now();
+        bridgeSend('XEE_LOG', { line: `已达到每次运行自动回复上限 ${perRunLimitOnHome}，全自动回复停止本轮；重新开启可重置计数` });
+      }
+      stopFullAutoReplyForPerRunLimit(perRunLimitOnHome);
       return false;
     }
 
@@ -6387,7 +6632,7 @@
 
   // --- Observer / init ----------------------------------------------------
   const ARTICLE_SELECTOR = 'article[data-testid="tweet"], article';
-  const OWN_EXTENSION_SELECTOR = '.xee-heat-badge, [data-xee-ai-action], [data-xee-ai-button], [data-xee-views-action], [data-xee-views-link], .xee-ai-panel, .xee-leaderboard, .xee-toast, .xee-automation-status';
+  const OWN_EXTENSION_SELECTOR = '.xee-heat-badge, [data-xee-ai-action], [data-xee-ai-button], [data-xee-views-action], [data-xee-views-link], [data-xee-engagement-percent], .xee-engagement-percent, .xee-ai-panel, .xee-leaderboard, .xee-toast, .xee-automation-status';
 
   function isExtensionMutationNode(node) {
     const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;

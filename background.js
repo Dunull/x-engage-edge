@@ -31,6 +31,8 @@ const DEFAULT_SETTINGS = {
   autoReplyDraft: false,
   dailyLikeLimit: 100,
   dailyReplyLimit: 50,
+  fullReplyPerRunLimit: 10,
+  heatWindowMinutes: 15,
   chineseOnly: true,
   afterReplyLikeWaitMinMs: 2000,
   afterReplyLikeWaitMaxMs: 5000,
@@ -138,14 +140,21 @@ async function handlePageAutomationRequest(message, sender) {
   const tabId = requirePageAutomationTab(sender);
   const action = String(message?.action || 'get');
   const feature = String(message?.feature || '');
-  if (!['get', 'toggle'].includes(action)) throw new Error('无效的本页自动化操作');
-  if (action === 'toggle' && !PAGE_AUTOMATION_FEATURES.has(feature)) throw new Error('无效的本页自动化功能');
+  if (!['get', 'toggle', 'stop'].includes(action)) throw new Error('无效的本页自动化操作');
+  if (action !== 'get' && !PAGE_AUTOMATION_FEATURES.has(feature)) throw new Error('无效的本页自动化功能');
 
   return queuePageAutomationTask(async () => {
     const stored = await ext.storage.session.get([PAGE_AUTOMATION_STORAGE_KEY]);
     const allStates = stored[PAGE_AUTOMATION_STORAGE_KEY] || {};
     const tabKey = String(tabId);
     const status = { ...PAGE_AUTOMATION_DEFAULTS, ...(allStates[tabKey] || {}) };
+    if (action === 'stop') {
+      status[feature] = false;
+      if (!Object.values(status).some(Boolean)) delete allStates[tabKey];
+      else allStates[tabKey] = status;
+      await ext.storage.session.set({ [PAGE_AUTOMATION_STORAGE_KEY]: allStates });
+      return { ok: true, status };
+    }
     if (action === 'toggle') {
       const nextValue = !status[feature];
       status[feature] = nextValue;
@@ -695,8 +704,9 @@ ext.tabs.onUpdated.addListener((tabId, changeInfo) => {
 ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     try {
-      if (message.type === 'XEE_GET_PAGE_AUTOMATION' || message.type === 'XEE_TOGGLE_PAGE_AUTOMATION') {
-        const action = message.type === 'XEE_TOGGLE_PAGE_AUTOMATION' ? 'toggle' : 'get';
+      if (message.type === 'XEE_GET_PAGE_AUTOMATION' || message.type === 'XEE_TOGGLE_PAGE_AUTOMATION' || message.type === 'XEE_STOP_PAGE_AUTOMATION') {
+        const action = message.type === 'XEE_TOGGLE_PAGE_AUTOMATION' ? 'toggle'
+          : message.type === 'XEE_STOP_PAGE_AUTOMATION' ? 'stop' : 'get';
         sendResponse(await handlePageAutomationRequest({ ...message, action }, sender));
       } else if (message.type === 'XEE_GET_SETTINGS') {
         sendResponse({ ok: true, settings: await getSettings() });

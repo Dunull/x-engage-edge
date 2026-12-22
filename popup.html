@@ -132,7 +132,8 @@
         <span class="card-title">每日上限</span>
         <div class="field-grid">
           <label class="field"><span>自动点赞上限</span><small>仅约束已启用的自动点赞</small><input id="daily-like-limit" type="number" min="1" max="2000" step="1"></label>
-          <label class="field"><span>自动回复上限</span><small>仅约束全自动回复发送</small><input id="daily-reply-limit" type="number" min="1" max="2000" step="1"></label>
+          <label class="field"><span>自动回复上限</span><small>每日累计上限，仅约束全自动回复发送</small><input id="daily-reply-limit" type="number" min="1" max="2000" step="1"></label>
+          <label class="field"><span>全自动回复每次数量</span><small>每次开启全自动回复最多发送的条数，默认 10；与每日上限分开计算</small><input id="full-reply-per-run-limit" type="number" min="1" max="2000" step="1"></label>
         </div>
         <label class="field"><span>自己的 X 用户名</span><small>逗号分隔，用于识别自己的帖子</small><input id="own-handles" type="text" placeholder="例如：myhandle, secondhandle"></label>
         <label class="field"><span>屏蔽用户 ID</span><small>逗号、分号或换行分隔；命中时跳过自动化</small><textarea id="blocked-user-ids" rows="2" spellcheck="false" placeholder="例如：1234567890, 9876543210"></textarea></label>
@@ -199,13 +200,14 @@
       </div>
       <div class="settings-card">
         <span class="card-title">本页热度榜</span>
-        <div class="control-row"><div><strong>显示本页热度榜</strong><small>按已加载帖子的最近一小时浏览速度排名，可拖动和收起</small></div><label class="switch"><input id="leaderboard-enabled" type="checkbox" aria-label="显示本页热度榜"><span></span></label></div>
+        <div class="control-row"><div><strong>显示本页热度榜</strong><small>按已加载帖子在热度统计窗口内的浏览速度排名，可拖动和收起</small></div><label class="switch"><input id="leaderboard-enabled" type="checkbox" aria-label="显示本页热度榜"><span></span></label></div>
         <label class="field"><span>显示条数</span><select id="leaderboard-count"><option value="5">5</option><option value="10">10</option><option value="20">20</option></select></label>
       </div>
       <div class="settings-card">
         <span class="card-title">热度徽章</span>
-        <p class="field-hint">按最近一小时浏览速度显示热度等级；浏览量缺失时显示「热度待获取」</p>
+        <p class="field-hint">按统计窗口内的浏览速度显示热度等级；浏览量缺失时显示「热度待获取」</p>
         <div class="field-grid">
+          <label class="field"><span>热度统计窗口（分钟）</span><small>默认 15 分钟；统计窗口内浏览量变化折算为每小时速度</small><input id="heat-window-minutes" type="number" min="1" max="240" step="1"></label>
           <label class="field"><span>低速阈值（浏览/小时）</span><input id="low-velocity-threshold" type="number" min="0" step="1"></label>
           <label class="field"><span>上升阈值（浏览/小时）</span><input id="trending-threshold" type="number" min="1" step="100"></label>
           <label class="field"><span>爆热阈值（浏览/小时）</span><input id="viral-threshold" type="number" min="1" step="100"></label>
