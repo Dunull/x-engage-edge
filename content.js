@@ -6,9 +6,9 @@
   window.__xeeContentLoaded = true;
 
   const SETTINGS_DEFAULTS = {
-    trending: 1000,
-    viral: 10000,
-    lowVelocityThreshold: 50,
+    trendingThreshold: 1000,
+    viralThreshold: 10000,
+    stalledThreshold: 50,
     highReplyRate: 1,
     highRetweetRate: 0.5,
     highLikeRate: 3,
@@ -192,7 +192,23 @@
     if (!message || typeof message.type !== 'string') return;
     if (message.type === 'XEE_SETTINGS') {
       const previousBlockedUserIds = String(settings.blockedUserIds || '');
-      settings = { ...SETTINGS_DEFAULTS, ...(message.settings || {}) };
+      // 旧版本用 trending / viral / lowVelocityThreshold / wiltedThreshold 保存阈值，
+      // 读取时迁移到新键，避免旧已保存值被默认值覆盖。
+      const incoming = { ...(message.settings || {}) };
+      const alias = (nextKey, legacyKeys) => {
+        if (incoming[nextKey] !== undefined) return;
+        for (const legacyKey of legacyKeys) {
+          const value = Number(incoming[legacyKey]);
+          if (incoming[legacyKey] !== undefined && Number.isFinite(value) && value >= 0) {
+            incoming[nextKey] = value;
+            return;
+          }
+        }
+      };
+      alias('stalledThreshold', ['lowVelocityThreshold', 'wiltedThreshold']);
+      alias('trendingThreshold', ['trending']);
+      alias('viralThreshold', ['viral']);
+      settings = { ...SETTINGS_DEFAULTS, ...incoming };
       if (previousBlockedUserIds !== String(settings.blockedUserIds || '')) blockedAutomationSkipLogged.clear();
       applyContentTheme(settings.themeMode || 'system');
       applyContentFontScale(settings.uiFontScale);
@@ -1056,18 +1072,31 @@
     return tags;
   }
 
+  // 阈值键名改为与热度等级一致；仍兼容旧版本保存的 trending / viral / lowVelocityThreshold。
+  function thresholdNumber(value, fallback) {
+    if (value === null || value === undefined || value === '') return fallback;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+  }
+
+  function tierThresholds() {
+    return {
+      stalled: thresholdNumber(settings.stalledThreshold, 50),
+      trending: thresholdNumber(settings.trendingThreshold, 1000),
+      viral: thresholdNumber(settings.viralThreshold, 10000),
+    };
+  }
+
   function tierFor(velocity) {
-    const configuredLowVelocity = Number(settings.lowVelocityThreshold);
-    const lowVelocityThreshold = Number.isFinite(configuredLowVelocity)
-      ? Math.max(0, configuredLowVelocity) : 20;
+    const thresholds = tierThresholds();
     const parsedVelocity = Number(velocity);
-    if (velocity !== null && velocity !== undefined
-      && Number.isFinite(parsedVelocity) && parsedVelocity <= lowVelocityThreshold) {
+    const hasVelocity = velocity !== null && velocity !== undefined && Number.isFinite(parsedVelocity);
+    if (hasVelocity && parsedVelocity <= thresholds.stalled) {
       return { icon: '🥀', label: '已停止增长', tier: 'wilted' };
     }
-    if (velocity >= Number(settings.viral || 10000)) return { icon: '🔥', label: '正在爆发', tier: 'viral' };
-    if (velocity >= Number(settings.trending || 1000)) return { icon: '🚀', label: '持续增长', tier: 'trending' };
-    return { icon: '📉', label: '热度衰退', tier: 'declining' };
+    if (hasVelocity && parsedVelocity >= thresholds.viral) return { icon: '🔥', label: '正在爆发', tier: 'viral' };
+    if (hasVelocity && parsedVelocity >= thresholds.trending) return { icon: '🚀', label: '持续增长', tier: 'trending' };
+    return { icon: '🌱', label: '热度一般', tier: 'normal' };
   }
 
   const HEADER_MORE_CONTROL_SELECTOR = '[data-testid="caret"], button[data-slot="xds-menu-trigger"], button[data-testid*="caret"], [role="button"][data-testid*="caret"], button[aria-label*="More" i], [role="button"][aria-label*="More" i], button[aria-label*="更多"], [role="button"][aria-label*="更多"]';
@@ -1152,8 +1181,7 @@
       const tier = tierFor(heat.velocity);
       const color = tier.tier === 'viral' ? 'red'
         : tier.tier === 'trending' ? 'orange'
-          : tier.tier === 'wilted' ? 'wilted'
-            : tier.tier === 'declining' ? 'declining' : 'green';
+          : tier.tier === 'wilted' ? 'wilted' : 'green';
       badge.classList.add(`xee-tier-${tier.tier}`, `xee-badge--${color}`);
       badge.dataset.prefix = tier.icon;
       badge.dataset.velocity = formatCount(heat.velocity);
@@ -1761,6 +1789,30 @@
     return `${pct >= 100 ? pct.toFixed(0) : pct.toFixed(1)}%`;
   }
 
+  // 找到互动按钮里「互动数字」所在的节点：优先用扩展生成的
+  // [data-xee-action-label]，否则在 X 原生按钮的药丸容器里找显示数字的叶子节点，
+  // 让百分比紧跟在数字后面并保持在同一行（不换行、不落到下一层布局）。
+  function engagementPercentAnchor(button) {
+    const pill = button.querySelector('.x-engagement-pill') || null;
+    const container = pill || button;
+    const isCountLeaf = (node) => {
+      if (node.closest('[data-engagement-icon], [data-xee-engagement-percent], .xee-engagement-percent, svg')) return false;
+      if (node.querySelector('svg')) return false;
+      const text = (node.textContent || '').trim();
+      return /\d/.test(text) && !text.includes('%');
+    };
+    let target = button.querySelector('[data-xee-action-label]');
+    if (!target) {
+      const leaves = Array.from(container.querySelectorAll('span, div, [dir]'))
+        .filter((node) => node.children.length === 0 && isCountLeaf(node));
+      target = leaves[leaves.length - 1] || null;
+    }
+    if (!target || !container.contains(target)) return { container, after: null };
+    let after = target;
+    while (after.parentElement && after.parentElement !== container) after = after.parentElement;
+    return { container, after: after.parentElement === container ? after : null };
+  }
+
   // 在每个互动按钮（回复 / 转推 / 点赞 / 收藏）的互动数字后面内联显示
   // 「(该动作数 ÷ 浏览量)」的百分比，用括号包裹并以不同颜色区分动作；
   // 浏览量缺失或为 0 时显示「(—)」。
@@ -1786,12 +1838,13 @@
         badge.dataset.xeeEngagementPercent = spec.action;
         badge.setAttribute('aria-hidden', 'false');
       }
-      // 紧跟按钮内的互动数字标签末尾，与按钮数字保持同一行。
-      const labelNode = button.querySelector('[data-xee-action-label]')?.parentElement || null;
-      const host = labelNode || button;
-      if (badge.parentElement !== host || badge.previousElementSibling !== labelNode) {
-        if (labelNode) labelNode.insertAdjacentElement('afterend', badge);
-        else host.appendChild(badge);
+      // 紧跟按钮内的互动数字末尾，与按钮数字保持同一行。
+      const { container, after } = engagementPercentAnchor(button);
+      const correctlyPlaced = badge.parentElement === container
+        && (after ? badge.previousElementSibling === after : badge.nextElementSibling === null);
+      if (!correctlyPlaced) {
+        if (after) after.insertAdjacentElement('afterend', badge);
+        else container.appendChild(badge);
       }
       if (badge.textContent !== text) badge.textContent = text;
       const ariaLabel = `${spec.label}互动占比 ${exact}`;

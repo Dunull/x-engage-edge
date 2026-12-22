@@ -162,10 +162,10 @@
       </div>
       <div class="settings-card automation-card">
         <div class="control-row"><div><strong>自动关注</strong><small>只处理当前已显示的用户卡片，不切换页面</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
-        <div class="field-grid four-fields">
-          <label class="field"><span>粉丝数低于</span><input id="follow-max-followers" type="number" min="1" max="1000000" step="1" placeholder="5000"></label>
-          <label class="field"><span>关注/粉丝 至少（%）</span><input id="follow-min-ratio" type="number" min="0" max="1000" step="1" placeholder="80"></label>
-          <label class="field"><span>关注间隔（秒）</span><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="0.25"></label>
+        <div class="field-grid follow-fields">
+          <label class="field"><span title="粉丝数低于">粉丝数低于</span><input id="follow-max-followers" type="number" min="1" max="1000000" step="1" placeholder="5000"></label>
+          <label class="field"><span title="关注/粉丝 至少（%）">关注/粉丝≥（%）</span><input id="follow-min-ratio" type="number" min="0" max="1000" step="1" placeholder="80"></label>
+          <label class="field"><span title="关注间隔（秒）">关注间隔（秒）</span><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="0.25"></label>
         </div>
         <p class="field-hint">仅关注个人蓝 V，并过滤明显刷粉或广告简介</p>
         <div class="follow-cooldown" id="follow-cooldown" role="status" aria-live="polite" hidden>未触发关注冷却</div>
@@ -188,11 +188,12 @@
       <div class="settings-card">
         <span class="card-title">热度徽章</span>
         <p class="field-hint">按统计窗口内的浏览速度显示热度等级；浏览量缺失时显示「热度待获取」</p>
-        <div class="field-grid">
-          <label class="field"><span>热度统计窗口（分钟）</span><input id="heat-window-minutes" type="number" min="1" max="240" step="1"></label>
-          <label class="field"><span>低速阈值（浏览/小时）</span><input id="low-velocity-threshold" type="number" min="0" step="1"></label>
-          <label class="field"><span>上升阈值（浏览/小时）</span><input id="trending-threshold" type="number" min="1" step="100"></label>
-          <label class="field"><span>爆热阈值（浏览/小时）</span><input id="viral-threshold" type="number" min="1" step="100"></label>
+        <label class="field"><span>热度统计窗口（分钟）</span><input id="heat-window-minutes" type="number" min="1" max="240" step="1"></label>
+        <span class="section-subtitle">热度等级阈值（浏览/小时，达到后显示对应等级）</span>
+        <div class="field-grid three-fields">
+          <label class="field"><span>已停止增长</span><input id="stalled-threshold" type="number" min="0" step="1" placeholder="50"></label>
+          <label class="field"><span>持续增长</span><input id="trending-threshold" type="number" min="1" step="100" placeholder="1000"></label>
+          <label class="field"><span>正在爆发</span><input id="viral-threshold" type="number" min="1" step="100" placeholder="10000"></label>
         </div>
         <span class="section-subtitle">互动率标签阈值（互动数 ÷ 浏览量，%，达到后显示标签）</span>
         <div class="field-grid three-fields">

@@ -32,7 +32,6 @@
 .xee-heat-badge.xee-badge--green { color: #0f6b32; background: rgba(22, 163, 74, .25); }
 .xee-heat-badge.xee-badge--orange { color: #c2410c; background: rgba(234, 88, 12, .25); }
 .xee-heat-badge.xee-badge--red { color: #b91c1c; background: rgba(220, 38, 38, .25); }
-.xee-heat-badge.xee-badge--declining { color: #9a5b2f; background: rgba(217, 137, 72, .22); }
 .xee-heat-badge.xee-badge--wilted { color: #66525c; background: rgba(129, 104, 116, .22); }
 .xee-heat-badge.xee-no-data { color: var(--xee-heat-fg, #777b80); border: 1px solid var(--xee-heat-border, transparent); background: var(--xee-heat-bg, #f1f2f3); font-weight: 500; }
 
@@ -66,13 +65,33 @@
 .xee-rate-tag[data-xee-rate-tag="reply"] { color: #3f7ea8; background: rgba(92, 143, 190, .18); }
 .xee-rate-tag[data-xee-rate-tag="retweet"] { color: #2f7d5b; background: rgba(79, 157, 122, .18); }
 .xee-rate-tag[data-xee-rate-tag="like"] { color: #bb4a6e; background: rgba(212, 114, 143, .18); }
+/* 本页热榜条目的标签是独立的（不在 .xee-heat-badge 内），固定保持小型胶囊外观，
+   不随徽章样式变化。 */
 .xee-rate-tag--small { padding: 0 4px; font-size: var(--xee-font-size-8px, 9.6px); }
+.xee-leaderboard-tags .xee-rate-tag { padding: 0 4px; border-radius: 999px; font-size: var(--xee-font-size-8px, 9.6px); }
+.xee-leaderboard-tags .xee-rate-tag[data-xee-rate-tag="reply"] { color: #3f7ea8; background: rgba(92, 143, 190, .18); }
+.xee-leaderboard-tags .xee-rate-tag[data-xee-rate-tag="retweet"] { color: #2f7d5b; background: rgba(79, 157, 122, .18); }
+.xee-leaderboard-tags .xee-rate-tag[data-xee-rate-tag="like"] { color: #bb4a6e; background: rgba(212, 114, 143, .18); }
+/* 互动率标签跟随徽章样式：简洁文字 = 纯文字，紧凑胶囊 = 更小内边距。 */
+.xee-heat-badge[data-style="inline-classic"] .xee-rate-tag {
+  padding: 0;
+  border-radius: 0;
+  background: transparent !important;
+  font-size: var(--xee-font-size-11px, 13.2px);
+  font-weight: 600;
+  line-height: 20px;
+}
+.xee-heat-badge[data-style="inline-classic"] .xee-rate-tags { gap: 6px; margin-left: 6px; }
+.xee-heat-badge[data-style="inline-classic"] .xee-rate-tag[data-xee-rate-tag="reply"] { color: #3f7ea8; }
+.xee-heat-badge[data-style="inline-classic"] .xee-rate-tag[data-xee-rate-tag="retweet"] { color: #2f7d5b; }
+.xee-heat-badge[data-style="inline-classic"] .xee-rate-tag[data-xee-rate-tag="like"] { color: #bb4a6e; }
+.xee-heat-badge[data-style="pill-icon"] .xee-rate-tag { padding: 0 4px; font-size: var(--xee-font-size-8px, 9.6px); }
+.xee-heat-badge[data-style="pill-icon"] .xee-rate-tags { gap: 2px; margin-left: 2px; }
 .xee-leaderboard-tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 3px; margin-top: 2px; }
 .xee-heat-badge[data-style="inline-classic"]:hover { color: rgb(29, 155, 240); }
 .xee-heat-badge[data-style="inline-classic"].xee-badge--green { color: #0f6b32; }
 .xee-heat-badge[data-style="inline-classic"].xee-badge--orange { color: #ff9800; }
 .xee-heat-badge[data-style="inline-classic"].xee-badge--red { color: #f44336; }
-.xee-heat-badge[data-style="inline-classic"].xee-badge--declining { color: #a0653a; }
 .xee-heat-badge[data-style="inline-classic"].xee-badge--wilted { color: #806b74; }
 .xee-heat-badge[data-style="inline-classic"].xee-badge--wilted::before { content: attr(data-prefix) " " attr(data-velocity) "/h"; }
 
@@ -101,10 +120,6 @@
 .xee-heat-badge[data-style="pill-icon"].xee-badge--red::before {
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z'/%3E%3C/svg%3E");
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z'/%3E%3C/svg%3E");
-}
-.xee-heat-badge[data-style="pill-icon"].xee-badge--declining::before {
-  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m22 17-8.5-8.5-5 5L2 7'/%3E%3Cpath d='M16 17h6v-6'/%3E%3C/svg%3E");
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m22 17-8.5-8.5-5 5L2 7'/%3E%3Cpath d='M16 17h6v-6'/%3E%3C/svg%3E");
 }
 .xee-heat-badge[data-style="pill-icon"].xee-badge--wilted::before {
   content: attr(data-prefix);
@@ -186,7 +201,11 @@ a.xee-views-link:focus-visible { outline: 2px solid #8b72e8; outline-offset: 2px
   pointer-events: none;
   user-select: none;
 }
-.x-engagement-pill:has(.xee-engagement-percent) { overflow: visible !important; }
+.x-engagement-pill:has(.xee-engagement-percent) { overflow: visible !important; flex-wrap: nowrap !important; }
+/* 百分比与互动数字必须同一行：按钮/药丸不允许换行，百分比垂直居中对齐。 */
+button[data-engagement-action]:has(.xee-engagement-percent),
+a[data-engagement-action]:has(.xee-engagement-percent) { flex-wrap: nowrap !important; }
+.xee-engagement-percent { align-self: center; }
 .xee-engagement-percent[data-xee-engagement-percent="like"] { color: #d4728f; }
 .xee-engagement-percent[data-xee-engagement-percent="retweet"] { color: #4f9d7a; }
 .xee-engagement-percent[data-xee-engagement-percent="reply"] { color: #5c8fbe; }
@@ -312,7 +331,6 @@ html[data-xee-theme="dark"] .xee-engagement-percent[data-xee-engagement-percent=
 .xee-leaderboard-preview { overflow: hidden; color: #817b87; font-size: var(--xee-font-size-10-5px, 12.6px); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .xee-leaderboard-metrics { display: flex; flex: 0 0 auto; flex-direction: column; align-items: flex-end; gap: 3px; }
 .xee-leaderboard-velocity { color: #3c8059; font-size: var(--xee-font-size-11px, 13.2px); font-variant-numeric: tabular-nums; font-weight: 800; white-space: nowrap; }
-.xee-leaderboard-row--declining .xee-leaderboard-velocity { color: #b4552f; }
 .xee-leaderboard-row--trending .xee-leaderboard-velocity { color: #c66c37; }
 .xee-leaderboard-row--viral .xee-leaderboard-velocity { color: #bf4a46; }
 .xee-leaderboard-views { color: #aaa4ae; font-size: var(--xee-font-size-9px, 10.8px); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -358,7 +376,6 @@ html[data-xee-theme="dark"] .xee-leaderboard-views,
 html[data-xee-theme="dark"] .xee-leaderboard-empty { color: #bdb5c8; }
 html[data-xee-theme="dark"] .xee-leaderboard-footer { border-top-color: #38313f; color: #a69eae; }
 html[data-xee-theme="dark"] .xee-leaderboard-velocity { color: #78c994; }
-html[data-xee-theme="dark"] .xee-leaderboard-row--declining .xee-leaderboard-velocity { color: #e6a373; }
 html[data-xee-theme="dark"] .xee-leaderboard-row--trending .xee-leaderboard-velocity { color: #efa66e; }
 html[data-xee-theme="dark"] .xee-leaderboard-row--viral .xee-leaderboard-velocity { color: #ed8580; }
 
@@ -608,10 +625,15 @@ html[data-xee-theme="dark"] .xee-automation-status__step { color: #b9a3f0 !impor
 html[data-xee-theme="dark"] .xee-rate-tag[data-xee-rate-tag="reply"] { color: #8fc0e6; background: rgba(92, 143, 190, .28); }
 html[data-xee-theme="dark"] .xee-rate-tag[data-xee-rate-tag="retweet"] { color: #7fd0aa; background: rgba(79, 157, 122, .28); }
 html[data-xee-theme="dark"] .xee-rate-tag[data-xee-rate-tag="like"] { color: #ec9cb6; background: rgba(212, 114, 143, .28); }
+html[data-xee-theme="dark"] .xee-heat-badge[data-style="inline-classic"] .xee-rate-tag { color: inherit; background: transparent !important; }
+html[data-xee-theme="dark"] .xee-heat-badge[data-style="inline-classic"] .xee-rate-tag[data-xee-rate-tag="reply"] { color: #7db0dd; }
+html[data-xee-theme="dark"] .xee-heat-badge[data-style="inline-classic"] .xee-rate-tag[data-xee-rate-tag="retweet"] { color: #6fbd95; }
+html[data-xee-theme="dark"] .xee-heat-badge[data-style="inline-classic"] .xee-rate-tag[data-xee-rate-tag="like"] { color: #e08fa7; }
+html[data-xee-theme="dark"] .xee-leaderboard-tags .xee-rate-tag[data-xee-rate-tag="reply"] { color: #8fc0e6; background: rgba(92, 143, 190, .28); }
+html[data-xee-theme="dark"] .xee-leaderboard-tags .xee-rate-tag[data-xee-rate-tag="retweet"] { color: #7fd0aa; background: rgba(79, 157, 122, .28); }
+html[data-xee-theme="dark"] .xee-leaderboard-tags .xee-rate-tag[data-xee-rate-tag="like"] { color: #ec9cb6; background: rgba(212, 114, 143, .28); }
 html[data-xee-theme="dark"] .xee-heat-badge.xee-no-data { --xee-heat-fg: #b0b4b8; --xee-heat-bg: #272a2d; --xee-heat-border: #3c4044; }
-html[data-xee-theme="dark"] .xee-heat-badge.xee-badge--declining { color: #f0c39a; background: rgba(217, 137, 72, .3); }
 html[data-xee-theme="dark"] .xee-heat-badge.xee-badge--wilted { color: #e4cbd4; background: rgba(129, 104, 116, .34); }
-html[data-xee-theme="dark"] .xee-heat-badge[data-style="inline-classic"].xee-badge--declining { color: #e6b083; }
 html[data-xee-theme="dark"] .xee-heat-badge[data-style="inline-classic"].xee-badge--wilted { color: #e4cbd4; }
 html[data-xee-theme="dark"] button.xee-ai-composer-button {
   color: #fff !important;

@@ -5,9 +5,9 @@
 const ext = typeof browser !== 'undefined' ? browser : chrome;
 
 const DEFAULT_SETTINGS = {
-  trending: 1000,
-  viral: 10000,
-  lowVelocityThreshold: 50,
+  trendingThreshold: 1000,
+  viralThreshold: 10000,
+  stalledThreshold: 50,
   highReplyRate: 1,
   highRetweetRate: 0.5,
   highLikeRate: 3,
@@ -91,8 +91,13 @@ function queueDailyMutation(operation) {
   return pending;
 }
 
+// 旧版本用 trending / viral / lowVelocityThreshold（更早还有 wiltedThreshold）保存阈值，
+// 新版本改为与热度等级同名的 trendingThreshold / viralThreshold / stalledThreshold；
+// 读取时把旧键迁移到新键，页面与设置面板只使用新键。
+const LEGACY_THRESHOLD_KEYS = ['trending', 'viral', 'lowVelocityThreshold', 'wiltedThreshold'];
+
 async function getSettings() {
-  const syncKeys = [...Object.keys(DEFAULT_SETTINGS), 'wiltedThreshold'];
+  const syncKeys = [...Object.keys(DEFAULT_SETTINGS), ...LEGACY_THRESHOLD_KEYS];
   const sync = await ext.storage.sync.get(syncKeys);
   const local = await ext.storage.local.get(['aiApiKey']);
   const merged = { ...DEFAULT_SETTINGS, ...sync };
@@ -100,13 +105,20 @@ async function getSettings() {
     merged.aiSysPrompt = DEFAULT_SETTINGS.aiSysPrompt;
     await ext.storage.sync.set({ aiSysPrompt: DEFAULT_SETTINGS.aiSysPrompt });
   }
-  // Keep existing installs' configured cutoff when upgrading from the former
-  // heat-score setting; its new meaning is views per hour.
-  if (!Object.prototype.hasOwnProperty.call(sync, 'lowVelocityThreshold')
-    && Object.prototype.hasOwnProperty.call(sync, 'wiltedThreshold')) {
-    const legacyThreshold = Number(sync.wiltedThreshold);
-    if (Number.isFinite(legacyThreshold) && legacyThreshold >= 0) merged.lowVelocityThreshold = legacyThreshold;
-  }
+  const migrate = (nextKey, legacyKeys) => {
+    if (sync[nextKey] !== undefined) return;
+    for (const legacyKey of legacyKeys) {
+      const value = Number(sync[legacyKey]);
+      if (sync[legacyKey] !== undefined && Number.isFinite(value) && value >= 0) {
+        merged[nextKey] = legacyKey === 'lowVelocityThreshold' && value === 20
+          ? DEFAULT_SETTINGS[nextKey] : value;
+        return;
+      }
+    }
+  };
+  migrate('stalledThreshold', ['lowVelocityThreshold', 'wiltedThreshold']);
+  migrate('trendingThreshold', ['trending']);
+  migrate('viralThreshold', ['viral']);
   merged.aiApiKey = local.aiApiKey || '';
   return merged;
 }
@@ -660,19 +672,23 @@ async function fxFetchFollowing(handle, count = 100, cursor = '') {
 }
 
 ext.runtime.onInstalled.addListener(async () => {
-  const keys = [...Object.keys(DEFAULT_SETTINGS), 'leaderboardAutoEnabled', 'wiltedThreshold'];
+  const keys = [...Object.keys(DEFAULT_SETTINGS), ...LEGACY_THRESHOLD_KEYS, 'leaderboardAutoEnabled'];
   const existing = await ext.storage.sync.get(keys);
   const shouldEnableLeaderboard = existing.leaderboardAutoEnabled !== true;
   // Migrate values that were still set to the prior defaults; preserve other user choices.
-  const storedLowThreshold = Number(existing.lowVelocityThreshold);
-  const legacyLowThreshold = Number(existing.wiltedThreshold);
-  const hasStoredLowThreshold = existing.lowVelocityThreshold !== undefined
-    && Number.isFinite(storedLowThreshold) && storedLowThreshold >= 0;
-  const lowVelocityThreshold = hasStoredLowThreshold
-    ? (storedLowThreshold === 20 ? DEFAULT_SETTINGS.lowVelocityThreshold : storedLowThreshold)
-    : Number.isFinite(legacyLowThreshold) && legacyLowThreshold >= 0
-      ? legacyLowThreshold
-      : DEFAULT_SETTINGS.lowVelocityThreshold;
+  const pickThreshold = (nextKey, legacyKeys) => {
+    if (existing[nextKey] !== undefined) return existing[nextKey];
+    for (const legacyKey of legacyKeys) {
+      const value = Number(existing[legacyKey]);
+      if (existing[legacyKey] !== undefined && Number.isFinite(value) && value >= 0) {
+        return legacyKey === 'lowVelocityThreshold' && value === 20 ? DEFAULT_SETTINGS[nextKey] : value;
+      }
+    }
+    return DEFAULT_SETTINGS[nextKey];
+  };
+  const stalledThreshold = pickThreshold('stalledThreshold', ['lowVelocityThreshold', 'wiltedThreshold']);
+  const trendingThreshold = pickThreshold('trendingThreshold', ['trending']);
+  const viralThreshold = pickThreshold('viralThreshold', ['viral']);
   const storedFollowInterval = Number(existing.followIntervalMs);
   const followIntervalMs = existing.followIntervalMs !== undefined
     && Number.isFinite(storedFollowInterval) && storedFollowInterval > 0
@@ -681,17 +697,16 @@ ext.runtime.onInstalled.addListener(async () => {
   const aiModel = existing.aiModel === 'gemini-2.5-flash'
     ? 'gemini-3.5-flash-lite'
     : existing.aiModel || DEFAULT_SETTINGS.aiModel;
+  const migrated = { ...DEFAULT_SETTINGS, ...existing, stalledThreshold, trendingThreshold, viralThreshold, followIntervalMs, aiModel };
+  for (const legacyKey of LEGACY_THRESHOLD_KEYS) delete migrated[legacyKey];
   await ext.storage.sync.set({
-    ...DEFAULT_SETTINGS,
-    ...existing,
-    lowVelocityThreshold,
-    followIntervalMs,
-    aiModel,
+    ...migrated,
     // Migrate older installs once so the current-page leaderboard starts enabled;
     // after this migration the user's own quick-toggle preference is respected.
     leaderboardEnabled: shouldEnableLeaderboard ? true : existing.leaderboardEnabled !== false,
     leaderboardAutoEnabled: true,
   });
+  await ext.storage.sync.remove(LEGACY_THRESHOLD_KEYS);
 });
 
 ext.tabs.onRemoved.addListener((tabId) => {
