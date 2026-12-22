@@ -4,6 +4,9 @@ const DEFAULTS = {
   trending: 1000,
   viral: 10000,
   lowVelocityThreshold: 50,
+  highReplyRate: 1,
+  highRetweetRate: 0.5,
+  highLikeRate: 3,
   badgeStyle: 'pill-solid',
   aiProvider: 'x-grok',
   aiModel: 'grok-3-latest',
@@ -19,7 +22,7 @@ const DEFAULTS = {
   ],
   aiSelectedPromptId: 'default',
   aiTemporaryChat: true,
-  aiFollowPostLanguage: false,
+  aiFollowPostLanguage: true,
   aiReplyCount: 5,
   uiFontScale: 1.2,
   autoLike: false,
@@ -315,6 +318,9 @@ function fillForm() {
   setValue('trending-threshold', settings.trending);
   setValue('viral-threshold', settings.viral);
   setValue('low-velocity-threshold', settings.lowVelocityThreshold);
+  setValue('high-reply-rate', settings.highReplyRate);
+  setValue('high-retweet-rate', settings.highRetweetRate);
+  setValue('high-like-rate', settings.highLikeRate);
   setValue('badge-style', settings.badgeStyle);
   updateKeyState();
   renderTemplatePicker();
@@ -569,6 +575,12 @@ function buildBadgePatch() {
   };
   const rawLowVelocity = $('low-velocity-threshold').value.trim();
   const lowVelocityValue = rawLowVelocity === '' ? 50 : Number(rawLowVelocity);
+  const percentValue = (id, fallback) => {
+    const raw = $(id).value.trim();
+    if (raw === '') return fallback;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 0 ? value : fallback;
+  };
   return {
     themeMode: $('theme-mode').value,
     uiFontScale: normalizedFontScale($('font-scale').value),
@@ -578,6 +590,9 @@ function buildBadgePatch() {
     trending: Math.max(1, number('trending-threshold', 1000)),
     viral: Math.max(1, number('viral-threshold', 10000)),
     lowVelocityThreshold: Math.max(0, Number.isFinite(lowVelocityValue) ? lowVelocityValue : 50),
+    highReplyRate: percentValue('high-reply-rate', 1),
+    highRetweetRate: percentValue('high-retweet-rate', 0.5),
+    highLikeRate: percentValue('high-like-rate', 3),
     badgeStyle: $('badge-style').value,
   };
 }
@@ -679,7 +694,7 @@ function onSettingChanged(id, group, immediate) {
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat', 'follow-post-language'],
   automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'daily-reply-limit', 'full-reply-per-run-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-min-ratio', 'follow-interval', 'follow-cooldown-min', 'follow-cooldown-max', 'unfollow-max-per-run'],
-  display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'heat-window-minutes', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'badge-style'],
+  display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'heat-window-minutes', 'trending-threshold', 'viral-threshold', 'low-velocity-threshold', 'high-reply-rate', 'high-retweet-rate', 'high-like-rate', 'badge-style'],
 };
 
 for (const [group, ids] of Object.entries(AUTO_SAVE_GROUPS)) {
