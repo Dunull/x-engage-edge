@@ -1793,8 +1793,13 @@
   // [data-xee-action-label]，否则在 X 原生按钮的药丸容器里找显示数字的叶子节点，
   // 让百分比紧跟在数字后面并保持在同一行（不换行、不落到下一层布局）。
   function engagementPercentAnchor(button) {
-    const pill = button.querySelector('.x-engagement-pill') || null;
-    const root = pill || button;
+    // Some controls (notably bookmark) are wrapped by the action marker while the
+    // native button is nested one level below it. Search and place within that
+    // complete control rather than assuming every counter is inside the button.
+    const actionWrapper = button.closest('[data-engagement-action]');
+    const scope = actionWrapper || button;
+    const pill = button.querySelector('.x-engagement-pill') || scope.querySelector('.x-engagement-pill') || null;
+    let root = pill || scope;
     const countWrapperSelector = '.css-g5y9jx.r-xoduu5.r-1udh08x';
     const isCountLeaf = (node) => {
       if (node.closest('[data-engagement-icon], [data-xee-engagement-percent], .xee-engagement-percent, svg')) return false;
@@ -1802,7 +1807,8 @@
       const text = (node.textContent || '').trim();
       return /\d/.test(text) && !text.includes('%');
     };
-    let target = button.querySelector('[data-xee-action-label]');
+    let target = scope.querySelector('[data-xee-action-label]');
+    if (target && !root.contains(target)) root = scope;
     if (!target) {
       const leaves = Array.from(root.querySelectorAll('span, div, [dir]'))
         .filter((node) => node.children.length === 0 && isCountLeaf(node));
@@ -1813,10 +1819,10 @@
     // X places its counter in this class combination. The labelled count can be
     // nested several spans below it, so search the button subtree instead of only
     // checking target.closest() (which misses some reply/repost/bookmark variants).
-    const countWrappers = Array.from(button.querySelectorAll(countWrapperSelector));
+    const countWrappers = Array.from(scope.querySelectorAll(countWrapperSelector));
     const countWrapper = countWrappers.find((node) => node.contains(target))
       || countWrappers.find((node) => /\d/.test(node.textContent || ''));
-    if (countWrapper && root.contains(countWrapper)) {
+    if (countWrapper && scope.contains(countWrapper)) {
       const wrapperTarget = countWrapper.contains(target) ? target
         : Array.from(countWrapper.querySelectorAll('span, div, [dir]'))
           .filter((node) => node.children.length === 0 && isCountLeaf(node)).pop() || countWrapper;
@@ -1844,8 +1850,8 @@
       const count = Math.max(0, Number(data?.[spec.countKey]) || 0);
       const parsedViews = Number(views);
       // Do not clutter low-signal counters: hide this action's percentage when
-      // it is 0% or the post has fewer than 100 views (including stale badges).
-      if (!Number.isFinite(parsedViews) || parsedViews < 100 || count <= 0) {
+      // it is 0% or the post has fewer than 200 views (including stale badges).
+      if (!Number.isFinite(parsedViews) || parsedViews < 200 || count <= 0) {
         existing?.remove();
         continue;
       }
@@ -5099,7 +5105,17 @@
     if (!Array.isArray(safe.processed)) safe.processed = [];
     if (!Array.isArray(safe.followed)) safe.followed = [];
     if (!Array.isArray(safe.failedSeeds)) safe.failedSeeds = [];
-    if (typeof safe.returnUrl !== 'string' || !safe.returnUrl) safe.returnUrl = location.href;
+    // If auto-follow starts while already on a seed's followers page, that page
+    // must not become the return target. Otherwise each exhausted pass returns
+    // to the same URL and re-processes the same seed forever.
+    const currentSeed = seedFollowersPageHandle();
+    let returnPath = '';
+    try { returnPath = new URL(String(safe.returnUrl || ''), location.origin).pathname; } catch (_) {}
+    const hasUsableReturnUrl = typeof safe.returnUrl === 'string' && safe.returnUrl
+      && !/^\/[A-Za-z0-9_]{1,15}\/(?:verified_followers|followers)\/?$/i.test(returnPath);
+    if (!hasUsableReturnUrl) {
+      safe.returnUrl = currentSeed ? `${location.origin}/home` : location.href;
+    }
     if (typeof safe.phase !== 'string' || !safe.phase) safe.phase = 'idle';
     if (typeof safe.phaseHandle !== 'string') safe.phaseHandle = '';
     if (!Number(safe.phaseStartedAt)) safe.phaseStartedAt = 0;
