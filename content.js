@@ -1810,11 +1810,19 @@
     }
     if (!target || !root.contains(target)) return { container: root, after: null };
 
-    // X places its counter in this class combination. Append inside that wrapper
-    // rather than beside it, so the percent participates in the counter's inline row.
-    const countWrapper = target.closest(countWrapperSelector);
+    // X places its counter in this class combination. The labelled count can be
+    // nested several spans below it, so search the button subtree instead of only
+    // checking target.closest() (which misses some reply/repost/bookmark variants).
+    const countWrappers = Array.from(button.querySelectorAll(countWrapperSelector));
+    const countWrapper = countWrappers.find((node) => node.contains(target))
+      || countWrappers.find((node) => /\d/.test(node.textContent || ''));
     if (countWrapper && root.contains(countWrapper)) {
-      return { container: countWrapper, after: target };
+      const wrapperTarget = countWrapper.contains(target) ? target
+        : Array.from(countWrapper.querySelectorAll('span, div, [dir]'))
+          .filter((node) => node.children.length === 0 && isCountLeaf(node)).pop() || countWrapper;
+      let after = wrapperTarget;
+      while (after.parentElement && after.parentElement !== countWrapper) after = after.parentElement;
+      return { container: countWrapper, after: after.parentElement === countWrapper ? after : null };
     }
     let after = target;
     while (after.parentElement && after.parentElement !== root) after = after.parentElement;
@@ -1834,6 +1842,13 @@
         continue;
       }
       const count = Math.max(0, Number(data?.[spec.countKey]) || 0);
+      const parsedViews = Number(views);
+      // Do not clutter low-signal counters: hide this action's percentage when
+      // it is 0% or the post has fewer than 100 views (including stale badges).
+      if (!Number.isFinite(parsedViews) || parsedViews < 100 || count <= 0) {
+        existing?.remove();
+        continue;
+      }
       const text = `(${formatEngagementPercent(count, views)})`;
       const exact = formatEngagementPercent(count, views);
       const title = views === null || views === undefined || Number(views) <= 0
@@ -2917,6 +2932,7 @@
       if (preserveNonEmpty && replyEditorText(editor)) {
         if (!isXPrefilledMentionOnly(article, editor) || !clearXPrefilledMention(article, editor)) return null;
       }
+      const beforeInsertText = replyEditorText(editor);
       if (insertTextIntoReply(editor, value)) {
         await wait(160 + attempt * 120);
         const current = currentReplyEditor(article, editor);
@@ -2924,6 +2940,17 @@
           moveReplyCaretToEnd(current);
           return current;
         }
+        // An insertion that changed the editor but has not yet settled must not be
+        // replayed by the next retry; that can briefly show duplicate/partial text.
+        if (current && replyEditorText(current) && replyEditorText(current) !== beforeInsertText) return null;
+      } else {
+        await wait(160 + attempt * 120);
+        const current = currentReplyEditor(article, editor);
+        if (current && replyEditorMatches(current, value)) {
+          moveReplyCaretToEnd(current);
+          return current;
+        }
+        if (current && replyEditorText(current) && replyEditorText(current) !== beforeInsertText) return null;
       }
     }
     return null;
@@ -2942,6 +2969,7 @@
   function insertTextIntoReply(editable, text) {
     if (!editable || !String(text || '').trim()) return false;
     const value = String(text).trim();
+    const initialText = replyEditorText(editable);
     editable.focus();
     const dispatchInput = () => editable.dispatchEvent(new InputEvent('input', {
       bubbles: true,
@@ -2975,6 +3003,10 @@
       if (!commandEmittedInput) dispatchInput();
       return true;
     }
+    // If the command changed the editor but X has not reconciled it yet, do not
+    // immediately paste/set the same reply again; that caused a long draft to flash
+    // before the final text. Let the caller wait for X's render and verify once.
+    if (replyEditorText(editable) !== initialText) return false;
 
     selectReplyEditorContents(editable);
     const pasteEmittedInput = runAndObserveInput(() => {
@@ -2987,6 +3019,7 @@
       if (!pasteEmittedInput) dispatchInput();
       return true;
     }
+    if (replyEditorText(editable) !== initialText) return false;
 
     // Last-resort DOM update for X composer variants that reject execCommand.
     // Dispatching one input event lets React reconcile the controlled contenteditable.
