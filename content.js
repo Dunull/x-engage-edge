@@ -1794,7 +1794,8 @@
   // 让百分比紧跟在数字后面并保持在同一行（不换行、不落到下一层布局）。
   function engagementPercentAnchor(button) {
     const pill = button.querySelector('.x-engagement-pill') || null;
-    const container = pill || button;
+    const root = pill || button;
+    const countWrapperSelector = '.css-g5y9jx.r-xoduu5.r-1udh08x';
     const isCountLeaf = (node) => {
       if (node.closest('[data-engagement-icon], [data-xee-engagement-percent], .xee-engagement-percent, svg')) return false;
       if (node.querySelector('svg')) return false;
@@ -1803,14 +1804,21 @@
     };
     let target = button.querySelector('[data-xee-action-label]');
     if (!target) {
-      const leaves = Array.from(container.querySelectorAll('span, div, [dir]'))
+      const leaves = Array.from(root.querySelectorAll('span, div, [dir]'))
         .filter((node) => node.children.length === 0 && isCountLeaf(node));
       target = leaves[leaves.length - 1] || null;
     }
-    if (!target || !container.contains(target)) return { container, after: null };
+    if (!target || !root.contains(target)) return { container: root, after: null };
+
+    // X places its counter in this class combination. Append inside that wrapper
+    // rather than beside it, so the percent participates in the counter's inline row.
+    const countWrapper = target.closest(countWrapperSelector);
+    if (countWrapper && root.contains(countWrapper)) {
+      return { container: countWrapper, after: target };
+    }
     let after = target;
-    while (after.parentElement && after.parentElement !== container) after = after.parentElement;
-    return { container, after: after.parentElement === container ? after : null };
+    while (after.parentElement && after.parentElement !== root) after = after.parentElement;
+    return { container: root, after: after.parentElement === root ? after : null };
   }
 
   // 在每个互动按钮（回复 / 转推 / 点赞 / 收藏）的互动数字后面内联显示
@@ -2495,6 +2503,42 @@
     return candidates;
   }
 
+  function containsChineseText(value) {
+    return /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u.test(String(value || ''));
+  }
+
+  async function translateReplyToChinese(replyText) {
+    const source = String(replyText || '').trim();
+    if (!source || containsChineseText(source)) return '';
+    const systemPrompt = '你是专业翻译。将用户提供的回复准确、自然地翻译成简体中文。只输出译文，不要解释、不要添加引号，也不要改变语气。';
+    const userPrompt = `请将以下自动回复翻译成简体中文，只返回译文：\n\n${source}`;
+    let translated = '';
+    if (settings.aiProvider === 'x-grok') {
+      if (!window.__xeeGrok?.generate) throw new Error('Grok 模块未加载');
+      const result = await window.__xeeGrok.generate({
+        tweetText: source,
+        promptTemplate: `${systemPrompt}\n\n${userPrompt}`,
+        temporaryChat: settings.aiTemporaryChat !== false,
+      });
+      translated = normalizeGeneratedCandidates(result)[0] || '';
+    } else {
+      const response = await requestBridge('XEE_AI_GENERATE', {
+        payload: { sys: systemPrompt, usr: userPrompt },
+      }, 60000);
+      if (!response?.ok) throw new Error(response?.error || '翻译请求失败');
+      translated = parseCandidates(response.text)[0] || stripWrappingQuotes(response.text || '');
+    }
+    return stripWrappingQuotes(translated);
+  }
+
+  function showAutomaticReplyTranslation(translatedText) {
+    const translated = String(translatedText || '').trim();
+    if (!translated) return;
+    const notice = `自动回复中文翻译（仅供查看，不会填入回复框）：${translated}`;
+    setAutomationStatusNotice('reply', notice, 60000);
+    showToast(notice, 'info');
+  }
+
   function closeAiPanel() {
     if (aiPanel) {
       if (aiPanel.__xeeAnchor?.isConnected) aiPanel.__xeeAnchor.setAttribute('aria-expanded', 'false');
@@ -2772,19 +2816,41 @@
     const renderedText = normalizeReplyContent(dataTextNodes.map((node) => node.textContent || '').join(' '));
     if (renderedText !== expected) return false;
 
+    let removed = false;
+    // Draft.js content blocks (data-offset-key) can retain the raw string inserted
+    // by execCommand as a direct text node alongside their canonical data-text span.
+    // Remove only an exact duplicate in that block; never touch the canonical span.
+    for (const block of editable.querySelectorAll('[data-offset-key]')) {
+      const canonical = Array.from(block.querySelectorAll('[data-text="true"]'))
+        .filter((node) => !node.querySelector('[data-text="true"]'));
+      if (!canonical.length) continue;
+      const canonicalText = normalizeReplyContent(canonical.map((node) => node.textContent || '').join(' '));
+      const directText = Array.from(block.childNodes)
+        .filter((node) => node.nodeType === 3 && String(node.textContent || '').trim());
+      const duplicate = normalizeReplyContent(directText.map((node) => node.textContent || '').join(' '));
+      if (canonicalText === expected && duplicate === expected) {
+        directText.forEach((node) => node.parentNode?.removeChild(node));
+        removed = true;
+      }
+    }
+
+    // Also handle duplicate text nodes outside Draft.js blocks when X has split its
+    // editor markup differently; only remove them when the entire outside text is an exact match.
     const outsideTextNodes = [];
     const walker = document.createTreeWalker(editable, 4);
     let node = walker.nextNode();
     while (node) {
-      if (!node.parentElement?.closest?.('[data-text="true"]') && String(node.textContent || '').trim()) {
+      if (!node.parentElement?.closest?.('[data-text="true"], [data-offset-key]') && String(node.textContent || '').trim()) {
         outsideTextNodes.push(node);
       }
       node = walker.nextNode();
     }
     const duplicateText = normalizeReplyContent(outsideTextNodes.map((textNode) => textNode.textContent || '').join(' '));
-    if (duplicateText !== expected) return false;
-    for (const textNode of outsideTextNodes) textNode.parentNode?.removeChild(textNode);
-    return outsideTextNodes.length > 0;
+    if (duplicateText === expected) {
+      for (const textNode of outsideTextNodes) textNode.parentNode?.removeChild(textNode);
+      removed = removed || outsideTextNodes.length > 0;
+    }
+    return removed;
   }
 
   function replyEditorMatches(editable, expectedText) {
@@ -3308,6 +3374,14 @@
       const candidates = await generateCandidates(article, selectedTemplate(), 1, { postTextOverride: context });
       const candidate = String(candidates?.[0] || '').trim();
       if (!candidate) throw new Error('AI 没有返回可用的回复草稿');
+      if (automatic && !containsChineseText(candidate)) {
+        try {
+          const translated = await translateReplyToChinese(candidate);
+          if (translated) showAutomaticReplyTranslation(translated);
+        } catch (translationError) {
+          setAutomationStatusNotice('reply', `自动回复中文翻译暂不可用：${translationError.message || String(translationError)}`, 12000);
+        }
+      }
       if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) {
         state.status = 'interrupted';
         return false;
@@ -4581,6 +4655,17 @@
         const candidates = await generateCandidates(article, selectedTemplate(), 1, { postTextOverride: context });
         replyText = String(candidates?.[0] || '').trim();
         if (!replyText) throw new Error('AI 没有返回可用的回复内容');
+        if (!containsChineseText(replyText)) {
+          try {
+            flow.generatedReplyTranslation = await translateReplyToChinese(replyText);
+            if (flow.generatedReplyTranslation) showAutomaticReplyTranslation(flow.generatedReplyTranslation);
+          } catch (translationError) {
+            flow.generatedReplyTranslation = '';
+            setAutomationStatusNotice('reply', `自动回复中文翻译暂不可用：${translationError.message || String(translationError)}`, 12000);
+          }
+        } else {
+          flow.generatedReplyTranslation = '';
+        }
         if (shouldSkipBlockedAutomation(article, '全自动回复')) {
           beginFullReplyReturn(flow);
           return true;

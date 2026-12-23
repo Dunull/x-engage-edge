@@ -202,6 +202,14 @@ a.xee-views-link:focus-visible { outline: 2px solid #8b72e8; outline-offset: 2px
   user-select: none;
 }
 .x-engagement-pill:has(.xee-engagement-percent) { overflow: visible !important; flex-wrap: nowrap !important; }
+/* X 的计数容器可能将兄弟节点换到下一行；百分比直接插入该容器并强制同行。 */
+.css-g5y9jx.r-xoduu5.r-1udh08x:has(.xee-engagement-percent) {
+  display: inline-flex !important;
+  flex-flow: row nowrap !important;
+  align-items: center !important;
+  white-space: nowrap !important;
+}
+.css-g5y9jx.r-xoduu5.r-1udh08x > .xee-engagement-percent { margin-left: 3px !important; }
 /* 百分比与互动数字必须同一行：按钮/药丸不允许换行，百分比垂直居中对齐。 */
 button[data-engagement-action]:has(.xee-engagement-percent),
 a[data-engagement-action]:has(.xee-engagement-percent) { flex-wrap: nowrap !important; }
@@ -331,6 +339,7 @@ html[data-xee-theme="dark"] .xee-engagement-percent[data-xee-engagement-percent=
 .xee-leaderboard-preview { overflow: hidden; color: #817b87; font-size: var(--xee-font-size-10-5px, 12.6px); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .xee-leaderboard-metrics { display: flex; flex: 0 0 auto; flex-direction: column; align-items: flex-end; gap: 3px; }
 .xee-leaderboard-velocity { color: #3c8059; font-size: var(--xee-font-size-11px, 13.2px); font-variant-numeric: tabular-nums; font-weight: 800; white-space: nowrap; }
+.xee-leaderboard-row--wilted .xee-leaderboard-velocity { color: #a6a2aa; }
 .xee-leaderboard-row--trending .xee-leaderboard-velocity { color: #c66c37; }
 .xee-leaderboard-row--viral .xee-leaderboard-velocity { color: #bf4a46; }
 .xee-leaderboard-views { color: #aaa4ae; font-size: var(--xee-font-size-9px, 10.8px); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -376,6 +385,7 @@ html[data-xee-theme="dark"] .xee-leaderboard-views,
 html[data-xee-theme="dark"] .xee-leaderboard-empty { color: #bdb5c8; }
 html[data-xee-theme="dark"] .xee-leaderboard-footer { border-top-color: #38313f; color: #a69eae; }
 html[data-xee-theme="dark"] .xee-leaderboard-velocity { color: #78c994; }
+html[data-xee-theme="dark"] .xee-leaderboard-row--wilted .xee-leaderboard-velocity { color: #aaa6af; }
 html[data-xee-theme="dark"] .xee-leaderboard-row--trending .xee-leaderboard-velocity { color: #efa66e; }
 html[data-xee-theme="dark"] .xee-leaderboard-row--viral .xee-leaderboard-velocity { color: #ed8580; }
 
