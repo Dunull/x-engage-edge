@@ -2421,36 +2421,20 @@
     return configured.length ? configured : REPLY_LANGUAGE_OPTIONS.slice();
   }
 
-  function replyLanguageChoice(language) {
-    const allowed = selectedReplyLanguages();
-    const sourceCategory = replyLanguageCategory(language);
-    if (settings.aiFollowPostLanguage && sourceCategory && allowed.includes(sourceCategory)) {
-      return { category: sourceCategory, language };
-    }
-    const priority = ['zh', 'en', 'ja', 'other'];
-    const category = priority.find((item) => allowed.includes(item));
-    if (category === 'other' && sourceCategory === 'other') return { category, language };
-    return { category, language: null };
+  function isAutomaticReplyLanguageAllowed(article) {
+    const detected = detectPostLanguage(article);
+    // Languages outside English/Chinese/Japanese are grouped under “其他”.
+    // If the detector has no usable signal, classify it as “其他” rather than
+    // silently treating the post as one of the three named languages.
+    const category = replyLanguageCategory(detected) || 'other';
+    return selectedReplyLanguages().includes(category);
   }
 
   function replyLanguageInstruction(language) {
-    const choice = replyLanguageChoice(language);
-    if (!choice) return '';
-    const { category } = choice;
-    if (choice.language?.code && settings.aiFollowPostLanguage) {
-      const label = choice.language.nativeName
-        ? `${choice.language.name} / ${choice.language.nativeName}` : choice.language.name;
-      return `请使用与帖子相同的语言（${label}）回复，且该语言必须属于用户允许的回复语言。`;
-    }
-    if (category === 'zh') return '请只使用简体中文回复。';
-    if (category === 'en') return 'Please reply only in English.';
-    if (category === 'ja') return '日本語だけで返信してください。';
-    if (choice.language?.code) {
-      const label = choice.language.nativeName
-        ? `${choice.language.name} / ${choice.language.nativeName}` : choice.language.name;
-      return `请使用帖子所用的其他原始语言（${label}）回复，不要改用英文、中文或日文。`;
-    }
-    return '请使用英文、中文、日文以外的其他语言回复。';
+    if (!language?.code) return '';
+    if (language.code === 'zh') return '请使用与帖子相同的语言（简体中文）回复。';
+    const label = language.nativeName ? `${language.name} / ${language.nativeName}` : language.name;
+    return `请使用与帖子相同的语言（${label}）回复，不要使用其他语言。`;
   }
 
   function getTemplateText(template, requestedCount = settings.aiReplyCount) {
@@ -2464,17 +2448,15 @@
   function getAiSystemPrompt(language = null) {
     let base = String(settings.aiSysPrompt || SETTINGS_DEFAULTS.aiSysPrompt)
       .replaceAll('{max}', String(Number(settings.maxChars) || 15));
-    const choice = replyLanguageChoice(language);
-    const instruction = replyLanguageInstruction(language);
+    const instruction = settings.aiFollowPostLanguage ? replyLanguageInstruction(language) : '';
     if (!instruction) return base;
-    if (choice?.category !== 'zh') {
+    if (language?.code && language.code !== 'zh') {
       // The default system prompt explicitly asks for Simplified Chinese.
-      // Align that wording with the selected language instead of leaving conflicting instructions.
-      const languageLabel = choice?.category === 'en' ? '英文'
-        : choice?.category === 'ja' ? '日文' : '帖子原始语言';
+      // Replace only that target-language request so the follow-post-language
+      // instruction does not conflict with it.
       base = base
-        .replace(/用简体中文|用中文/gu, `用${languageLabel}`)
-        .replace(/简体中文|繁體中文|繁体中文/gu, languageLabel);
+        .replace(/用简体中文|用中文/gu, '用与帖子相同的语言')
+        .replace(/简体中文|繁體中文|繁体中文/gu, '与帖子相同的语言');
     }
     return `${base}\n\n${instruction}`;
   }
@@ -3357,6 +3339,11 @@
     const tweetId = getTweetId(article);
     if (!tweetId || !editor?.isConnected || !editorVisible(editor) || isOwnPost(article)) return false;
     if (automatic && !automaticReplyDraftEnabled()) return false;
+    if (automatic && !isAutomaticReplyLanguageAllowed(article)) {
+      composerDraftStates.set(editor, { tweetId, status: 'skipped' });
+      bridgeSend('XEE_LOG', { line: `自动回复草稿跳过帖子 ${tweetId}：帖子语言不在已勾选的回复语言范围内` });
+      return false;
+    }
     if (automatic && shouldSkipBlockedAutomation(article, '自动回复草稿')) {
       composerDraftStates.set(editor, { tweetId, status: 'skipped' });
       return false;
@@ -4651,6 +4638,13 @@
       beginFullReplyReturn(flow);
       return true;
     }
+    if (!isAutomaticReplyLanguageAllowed(article)) {
+      const language = detectPostLanguage(article);
+      const category = replyLanguageCategory(language) || 'other';
+      bridgeSend('XEE_LOG', { line: `全自动回复跳过帖子 ${tweetId}：检测语言为 ${language?.name || '其他/无法识别'}（${category}），未在允许列表中` });
+      beginFullReplyReturn(flow);
+      return true;
+    }
     if (isOwnPost(article) || isPromotedArticle(article) || !getPostText(article)
       || (settings.chineseOnly && !settings.aiFollowPostLanguage && !isChinesePost(article))) {
       bridgeSend('XEE_LOG', { line: `全自动回复跳过帖子 ${tweetId}：自己的帖子、广告或不符合内容筛选` });
@@ -4968,6 +4962,11 @@
       const tweetId = getTweetId(article);
       if (!tweetId || fullReplyWasVisited(tweetId) || isPromotedArticle(article) || !getPostText(article)) continue;
       if (!authorHandle(article) || isOwnPost(article) || (settings.chineseOnly && !settings.aiFollowPostLanguage && !isChinesePost(article))) continue;
+      if (!isAutomaticReplyLanguageAllowed(article)) {
+        fullReplySkipped.add(String(tweetId));
+        bridgeSend('XEE_LOG', { line: `全自动回复跳过帖子 ${tweetId}：帖子语言不在已勾选的回复语言范围内` });
+        continue;
+      }
       if (shouldSkipBlockedAutomation(article, '全自动回复')) continue;
       if (await isDone(tweetId, 'reply') || await isDone(tweetId, 'draft')) {
         rememberFullReplyVisited(tweetId);

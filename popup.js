@@ -437,7 +437,6 @@ function buildAiPatch() {
     aiSelectedPromptId: selectedTemplateId,
     aiTemporaryChat: $('temporary-chat').checked,
     aiFollowPostLanguage: $('follow-post-language').checked,
-    aiReplyLanguages: DEFAULTS.aiReplyLanguages.filter((language) => $(`reply-language-${language}`).checked),
   };
   const key = $('ai-key').value.trim();
   if (key) patch.aiApiKey = key;
