@@ -4832,10 +4832,18 @@
       }
       const sent = await waitForAutoReplySent(tweetId, replyText, previousReplyIds, submittedAt);
       if (!sent) {
+        // X may accept a reply without exposing a matching CreateTweet response or
+        // rendered reply to the content script. Treat this as an attempted send:
+        // mark the post complete to avoid duplicates, log the uncertainty, and
+        // continue the full-auto loop from the home timeline instead of pausing.
         await requestBridge('XEE_MARK_DONE', { tweetId, kind: 'reply' }, 8000);
         doneCache.set(`${tweetId}:reply`, true);
-        beginFullReplyReturn(flow, { manualReview: true, message: '发送状态无法确认；为避免重复发送，已暂停自动化，请检查回复框和帖子' });
-        return false;
+        noteFullReplyRunSent();
+        const notice = `帖子 ${tweetId} 的发送状态未能确认；已跳过本帖并返回主页，不会重复发送`;
+        bridgeSend('XEE_LOG', { line: notice });
+        setAutomationStatusNotice('reply', notice, 8000);
+        beginFullReplyReturn(flow);
+        return true;
       }
 
       try { await bumpDaily('reply', tweetId); }
