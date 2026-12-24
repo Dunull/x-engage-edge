@@ -127,7 +127,14 @@
         <div class="control-row"><div><strong>回复时自动点赞</strong><small>只点赞当前回复框对应的帖子或评论</small></div><label class="switch"><input id="auto-like" type="checkbox" aria-label="回复时自动点赞"><span></span></label></div>
         <div class="control-row"><div><strong>自动生成回复草稿</strong><small>打开回复框后自动填入一条草稿，不会自动发送</small></div><label class="switch"><input id="auto-draft" type="checkbox"><span></span></label></div>
         <div class="control-row"><div><strong>仅处理中文帖子</strong><small>启用自动草稿时跳过非中文帖子；开启「按帖子语言回复」后不再生效</small></div><label class="switch"><input id="chinese-only" type="checkbox"><span></span></label></div>
-        <div class="control-row"><div><strong>按帖子语言回复</strong><small>用帖子被翻译前的原始语言生成回复</small></div><label class="switch"><input id="follow-post-language" type="checkbox"><span></span></label></div>
+        <div class="control-row"><div><strong>按帖子语言回复</strong><small>优先用帖子被翻译前的原始语言回复（需勾选该语言）</small></div><label class="switch"><input id="follow-post-language" type="checkbox"><span></span></label></div>
+        <span class="section-subtitle">允许回复的语言（至少选择一项）</span>
+        <div class="reply-language-options" role="group" aria-label="允许回复的语言">
+          <label><input id="reply-language-en" type="checkbox" value="en"><span>英文</span></label>
+          <label><input id="reply-language-zh" type="checkbox" value="zh"><span>中文</span></label>
+          <label><input id="reply-language-ja" type="checkbox" value="ja"><span>日文</span></label>
+          <label><input id="reply-language-other" type="checkbox" value="other"><span>其他</span></label>
+        </div>
       </div>
       <div class="settings-card automation-card">
         <span class="card-title">上限与名单</span>

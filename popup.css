@@ -119,6 +119,10 @@ input::placeholder, textarea::placeholder { color: #b5afb9; }
 .check-row { display: flex; align-items: center; gap: 7px; margin: 4px 0 12px; color: #48424e; font-size: var(--xee-font-size-10px, 12px); font-weight: 650; }
 .check-row input { accent-color: var(--accent); }
 .check-row small { margin-left: auto; color: #918a96; font-size: var(--xee-font-size-9px, 10.8px); font-weight: 450; }
+.reply-language-options { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 2px 0 12px; }
+.reply-language-options label { display: inline-flex; align-items: center; gap: 5px; color: #625b68; font-size: var(--xee-font-size-10px, 12px); }
+.reply-language-options input { accent-color: var(--accent); }
+:root[data-theme="dark"] .reply-language-options label { color: #d4ccdc; }
 .ai-actions { margin: 2px 0 11px; }
 .test-result { margin: 9px 0 12px; padding: 9px 10px; border: 1px solid #e4e0e8; border-radius: 9px; color: #5e5666; background: #fff; font-size: var(--xee-font-size-10px, 12px); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .test-result[data-kind="error"] { color: #a43d33; border-color: #efd1cc; background: #fff7f5; }

@@ -23,6 +23,7 @@ const DEFAULTS = {
   aiSelectedPromptId: 'default',
   aiTemporaryChat: true,
   aiFollowPostLanguage: true,
+  aiReplyLanguages: ['en', 'zh', 'ja', 'other'],
   aiReplyCount: 5,
   uiFontScale: 1.2,
   autoLike: false,
@@ -284,6 +285,12 @@ function fillForm() {
   setValue('system-prompt', settings.aiSysPrompt);
   setValue('temporary-chat', settings.aiTemporaryChat);
   setValue('follow-post-language', settings.aiFollowPostLanguage);
+  const savedReplyLanguages = Array.isArray(settings.aiReplyLanguages)
+    ? settings.aiReplyLanguages.filter((language) => DEFAULTS.aiReplyLanguages.includes(language)) : [];
+  const configuredReplyLanguages = savedReplyLanguages.length ? savedReplyLanguages : DEFAULTS.aiReplyLanguages;
+  for (const language of DEFAULTS.aiReplyLanguages) {
+    setValue(`reply-language-${language}`, configuredReplyLanguages.includes(language));
+  }
   setValue('auto-like', settings.autoLike);
   setValue('auto-draft', settings.autoReplyDraft);
   setValue('chinese-only', settings.chineseOnly);
@@ -430,6 +437,7 @@ function buildAiPatch() {
     aiSelectedPromptId: selectedTemplateId,
     aiTemporaryChat: $('temporary-chat').checked,
     aiFollowPostLanguage: $('follow-post-language').checked,
+    aiReplyLanguages: DEFAULTS.aiReplyLanguages.filter((language) => $(`reply-language-${language}`).checked),
   };
   const key = $('ai-key').value.trim();
   if (key) patch.aiApiKey = key;
@@ -542,6 +550,7 @@ function buildAutomationPatch() {
     // 「按帖子语言回复」开关在自动化分组里，但读取它的是 AI 侧设置；
     // 切换后需要与其他自动化设置一起保存，否则重新打开设置会恢复为关闭。
     aiFollowPostLanguage: $('follow-post-language').checked,
+    aiReplyLanguages: DEFAULTS.aiReplyLanguages.filter((language) => $(`reply-language-${language}`).checked),
     dailyLikeLimit: Math.max(1, Math.min(2000, number('daily-like-limit', 100))),
     dailyReplyLimit: Math.max(1, Math.min(2000, number('daily-reply-limit', 50))),
     fullReplyPerRunLimit: Math.max(1, Math.min(2000, Math.round(number('full-reply-per-run-limit', 10)))),
@@ -663,6 +672,10 @@ function scheduleAutoSave(group, immediate = false) {
 }
 
 function onSettingChanged(id, group, immediate) {
+  if (id.startsWith('reply-language-')) {
+    const selected = DEFAULTS.aiReplyLanguages.filter((language) => $(`reply-language-${language}`).checked);
+    if (!selected.length) $(`reply-language-${id.slice('reply-language-'.length)}`).checked = true;
+  }
   if (group === 'automation') {
     const feedback = $('automation-feedback');
     feedback.hidden = true;
@@ -693,7 +706,7 @@ function onSettingChanged(id, group, immediate) {
 
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat', 'follow-post-language'],
-  automation: ['auto-like', 'auto-draft', 'chinese-only', 'daily-like-limit', 'daily-reply-limit', 'full-reply-per-run-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-min-ratio', 'follow-interval', 'follow-cooldown-min', 'follow-cooldown-max', 'unfollow-max-per-run'],
+  automation: ['auto-like', 'auto-draft', 'chinese-only', 'reply-language-en', 'reply-language-zh', 'reply-language-ja', 'reply-language-other', 'daily-like-limit', 'daily-reply-limit', 'full-reply-per-run-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-min-ratio', 'follow-interval', 'follow-cooldown-min', 'follow-cooldown-max', 'unfollow-max-per-run'],
   display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'heat-window-minutes', 'stalled-threshold', 'trending-threshold', 'viral-threshold', 'high-reply-rate', 'high-retweet-rate', 'high-like-rate', 'badge-style'],
 };
 

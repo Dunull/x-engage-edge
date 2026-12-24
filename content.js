@@ -28,6 +28,7 @@
     aiSelectedPromptId: 'default',
     aiTemporaryChat: true,
     aiFollowPostLanguage: true,
+    aiReplyLanguages: ['en', 'zh', 'ja', 'other'],
     aiReplyCount: 5,
     maxChars: 15,
     uiFontScale: 1.2,
@@ -2403,11 +2404,53 @@
     return null;
   }
 
+  const REPLY_LANGUAGE_OPTIONS = ['en', 'zh', 'ja', 'other'];
+
+  function replyLanguageCategory(language) {
+    const code = String(language?.code || '').toLowerCase();
+    if (code === 'zh' || code.startsWith('zh-')) return 'zh';
+    if (code === 'en' || code.startsWith('en-')) return 'en';
+    if (code === 'ja' || code.startsWith('ja-')) return 'ja';
+    return code ? 'other' : '';
+  }
+
+  function selectedReplyLanguages() {
+    const configured = Array.isArray(settings.aiReplyLanguages)
+      ? settings.aiReplyLanguages.filter((code) => REPLY_LANGUAGE_OPTIONS.includes(code))
+      : REPLY_LANGUAGE_OPTIONS.slice();
+    return configured.length ? configured : REPLY_LANGUAGE_OPTIONS.slice();
+  }
+
+  function replyLanguageChoice(language) {
+    const allowed = selectedReplyLanguages();
+    const sourceCategory = replyLanguageCategory(language);
+    if (settings.aiFollowPostLanguage && sourceCategory && allowed.includes(sourceCategory)) {
+      return { category: sourceCategory, language };
+    }
+    const priority = ['zh', 'en', 'ja', 'other'];
+    const category = priority.find((item) => allowed.includes(item));
+    if (category === 'other' && sourceCategory === 'other') return { category, language };
+    return { category, language: null };
+  }
+
   function replyLanguageInstruction(language) {
-    if (!language?.code) return '';
-    if (language.code === 'zh') return '请使用与帖子相同的语言（简体中文）回复。';
-    const label = language.nativeName ? `${language.name} / ${language.nativeName}` : language.name;
-    return `请使用与帖子相同的语言（${label}）回复，不要使用其他语言。`;
+    const choice = replyLanguageChoice(language);
+    if (!choice) return '';
+    const { category } = choice;
+    if (choice.language?.code && settings.aiFollowPostLanguage) {
+      const label = choice.language.nativeName
+        ? `${choice.language.name} / ${choice.language.nativeName}` : choice.language.name;
+      return `请使用与帖子相同的语言（${label}）回复，且该语言必须属于用户允许的回复语言。`;
+    }
+    if (category === 'zh') return '请只使用简体中文回复。';
+    if (category === 'en') return 'Please reply only in English.';
+    if (category === 'ja') return '日本語だけで返信してください。';
+    if (choice.language?.code) {
+      const label = choice.language.nativeName
+        ? `${choice.language.name} / ${choice.language.nativeName}` : choice.language.name;
+      return `请使用帖子所用的其他原始语言（${label}）回复，不要改用英文、中文或日文。`;
+    }
+    return '请使用英文、中文、日文以外的其他语言回复。';
   }
 
   function getTemplateText(template, requestedCount = settings.aiReplyCount) {
@@ -2421,15 +2464,17 @@
   function getAiSystemPrompt(language = null) {
     let base = String(settings.aiSysPrompt || SETTINGS_DEFAULTS.aiSysPrompt)
       .replaceAll('{max}', String(Number(settings.maxChars) || 15));
-    const instruction = settings.aiFollowPostLanguage ? replyLanguageInstruction(language) : '';
+    const choice = replyLanguageChoice(language);
+    const instruction = replyLanguageInstruction(language);
     if (!instruction) return base;
-    if (language?.code && language.code !== 'zh') {
+    if (choice?.category !== 'zh') {
       // The default system prompt explicitly asks for Simplified Chinese.
-      // Replace only that target-language request so the follow-post-language
-      // instruction does not conflict with it.
+      // Align that wording with the selected language instead of leaving conflicting instructions.
+      const languageLabel = choice?.category === 'en' ? '英文'
+        : choice?.category === 'ja' ? '日文' : '帖子原始语言';
       base = base
-        .replace(/用简体中文|用中文/gu, '用与帖子相同的语言')
-        .replace(/简体中文|繁體中文|繁体中文/gu, '与帖子相同的语言');
+        .replace(/用简体中文|用中文/gu, `用${languageLabel}`)
+        .replace(/简体中文|繁體中文|繁体中文/gu, languageLabel);
     }
     return `${base}\n\n${instruction}`;
   }
