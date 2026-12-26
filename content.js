@@ -37,7 +37,6 @@
     dailyLikeLimit: 100,
     dailyReplyLimit: 50,
     fullReplyPerRunLimit: 10,
-    heatWindowMinutes: 15,
     chineseOnly: true,
     afterReplyLikeWaitMinMs: 2000,
     afterReplyLikeWaitMaxMs: 5000,
@@ -895,38 +894,29 @@
     return Math.round(n).toLocaleString();
   }
 
-  // 浏览量历史快照：用于估算「统计窗口内」的浏览增量，而不是用
-  // 总浏览量 ÷ 发帖时长。统计窗口默认 15 分钟，可在设置中调整（1–240 分钟）；
+  // 浏览量历史快照：估算最近一小时浏览增量。
   // 速度仍折算为每小时浏览量，因此热度阈值保持「浏览/小时」的单位不变。
-  // 每个帖子只保留最近 3 小时（或窗口的 2 倍，取较大者）内的采样点（最多 80 个），
+  // 每个帖子最多保留最近 1 小时内的采样点（最多 80 个），
   // 同时写入 localStorage，页面刷新后仍可继续计算。
   const HEAT_HISTORY_KEY = 'xee-heat-history-v1';
-  const HEAT_HISTORY_MAX_AGE_MS = 3 * 60 * 60 * 1000;
+  const HEAT_HISTORY_MAX_AGE_MS = 60 * 60 * 1000;
   const HEAT_HISTORY_MAX_ENTRIES = 800;
-  const HEAT_HISTORY_MIN_SPAN_MS = 2 * 60 * 1000;
   const heatHistoryStore = new Map();
   let heatHistoryLoaded = false;
   let heatHistorySaveTimer = null;
 
-  function heatWindowMinutes() {
-    const raw = Number(settings.heatWindowMinutes);
-    return Number.isFinite(raw) && raw >= 1 ? Math.min(240, Math.round(raw)) : 15;
-  }
-
-  function heatWindowMs() {
-    return heatWindowMinutes() * 60 * 1000;
-  }
+  const HEAT_WINDOW_MS = 60 * 60 * 1000;
 
   function heatWindowLabel() {
-    return `最近 ${heatWindowMinutes()} 分钟`;
+    return '最近 1 小时';
   }
 
   function heatHistoryMaxAgeMs() {
-    return Math.max(HEAT_HISTORY_MAX_AGE_MS, heatWindowMs() * 2);
+    return HEAT_HISTORY_MAX_AGE_MS;
   }
 
   function heatMinSpanMs() {
-    return Math.max(10000, Math.min(heatWindowMs() / 4, HEAT_HISTORY_MIN_SPAN_MS));
+    return 10000;
   }
 
   function loadHeatHistory() {
@@ -996,12 +986,12 @@
     saveHeatHistorySoon();
   }
 
-  // 估算最近窗口浏览速度。冷启动使用保守的有效年龄（至少一个窗口），
-  // 避免帖子刚发布时除以极短时间导致总浏览速度虚高。
+  // 最近一小时内的新帖使用「总浏览量 ÷ 实际存活时间」折算每小时速度；
+  // 更早的帖子优先使用本地采样计算最近一小时增量。
   function recentWindowVelocity(data, totalVelocity) {
     const now = Date.now();
     recordHeatSample(data);
-    const windowMs = heatWindowMs();
+    const windowMs = HEAT_WINDOW_MS;
     const created = new Date(data.createdAt).getTime();
     const ageMs = Number.isFinite(created) ? Math.max(0, now - created) : Infinity;
     if (ageMs <= windowMs) return totalVelocity;
@@ -1027,8 +1017,8 @@
     const created = new Date(data.createdAt).getTime();
     if (!Number.isFinite(created)) return null;
     const ageMs = Math.max(Date.now() - created, 0);
-    const coldStartHours = Math.max(heatWindowMs() / 3600000, 1);
-    const totalVelocity = Number(data.views) / Math.max(ageMs / 3600000, coldStartHours);
+    // 冷启动直接按帖子实际存活时间折算；仅防止时间戳为当前/未来时除零。
+    const totalVelocity = Number(data.views) / Math.max(ageMs, 60000) * 3600000;
     const velocity = recentWindowVelocity(data, totalVelocity);
     const views = Number(data.views);
     const engagementRate = views > 0
