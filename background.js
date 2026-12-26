@@ -36,7 +36,6 @@ const DEFAULT_SETTINGS = {
   dailyLikeLimit: 100,
   dailyReplyLimit: 50,
   fullReplyPerRunLimit: 10,
-  heatWindowMinutes: 15,
   chineseOnly: true,
   afterReplyLikeWaitMinMs: 2000,
   afterReplyLikeWaitMaxMs: 5000,

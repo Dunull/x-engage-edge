@@ -190,13 +190,12 @@
       </div>
       <div class="settings-card">
         <span class="card-title">本页热度榜</span>
-        <div class="control-row"><div><strong>显示本页热度榜</strong><small>按已加载帖子在热度统计窗口内的浏览速度排名，可拖动和收起</small></div><label class="switch"><input id="leaderboard-enabled" type="checkbox" aria-label="显示本页热度榜"><span></span></label></div>
+        <div class="control-row"><div><strong>显示本页热度榜</strong><small>按已加载帖子最近一小时的浏览速度排名，可拖动和收起</small></div><label class="switch"><input id="leaderboard-enabled" type="checkbox" aria-label="显示本页热度榜"><span></span></label></div>
         <label class="field"><span>显示条数</span><select id="leaderboard-count"><option value="5">5</option><option value="10">10</option><option value="20">20</option></select></label>
       </div>
       <div class="settings-card">
         <span class="card-title">热度徽章</span>
-        <p class="field-hint">按统计窗口内的浏览速度显示热度等级；浏览量缺失时显示「热度待获取」</p>
-        <label class="field"><span>热度统计窗口（分钟）</span><input id="heat-window-minutes" type="number" min="1" max="240" step="1"></label>
+        <p class="field-hint">按最近一小时的浏览速度显示热度等级；浏览量缺失时显示「热度待获取」</p>
         <span class="section-subtitle">热度等级阈值（浏览/小时，达到后显示对应等级）</span>
         <div class="field-grid three-fields">
           <label class="field"><span>已停止增长</span><input id="stalled-threshold" type="number" min="0" step="1" placeholder="50"></label>
