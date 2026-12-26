@@ -157,7 +157,7 @@ input::placeholder, textarea::placeholder { color: #b5afb9; }
 .automation-card input[type="number"], .automation-card input[type="text"], .automation-card textarea { min-height: 30px; padding: 5px 7px; }
 .automation-card .four-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 /* 自动关注的三个字段固定排在同一行：压缩标题字号并禁止标签换行。 */
-.automation-card .follow-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.automation-card .follow-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .automation-card .follow-fields .field > span {
   overflow: hidden;
   font-size: var(--xee-font-size-8px, 9.6px);

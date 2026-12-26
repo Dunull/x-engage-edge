@@ -53,6 +53,7 @@ const DEFAULT_SETTINGS = {
   followCooldownMinMs: 120000,
   followCooldownMaxMs: 120000,
   followMaxFollowers: 5000,
+  followMaxFollowing: 1000000,
   followMinRatioPercent: 80,
   unfollowMaxPerRun: 50,
   ownHandles: '',

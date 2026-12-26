@@ -63,7 +63,7 @@
       <section class="overview-status-card" aria-label="自动化状态">
         <span class="card-title">功能状态</span>
         <div class="overview-status-list">
-          <div class="overview-status-row"><span>回复时自动点赞</span><strong id="overview-auto-like">关闭</strong></div>
+          <div class="overview-status-row"><span>全自动回复后自动点赞</span><strong id="overview-auto-like">关闭</strong></div>
           <div class="overview-status-row"><span>AI 回复草稿</span><strong id="overview-auto-draft">关闭</strong></div>
           <div class="overview-status-row"><span>基础自动关注</span><strong id="overview-auto-follow">关闭</strong></div>
           <div class="overview-status-row"><span>全自动关注</span><strong id="overview-auto-follow-full">关闭</strong></div>
@@ -124,7 +124,7 @@
       <div class="section-heading"><div><span class="eyebrow">ACTIONS & LIMITS</span><h2>自动化互动</h2></div></div>
       <div class="settings-card automation-card">
         <span class="card-title">回复与草稿</span>
-        <div class="control-row"><div><strong>回复时自动点赞</strong><small>只点赞当前回复框对应的帖子或评论</small></div><label class="switch"><input id="auto-like" type="checkbox" aria-label="回复时自动点赞"><span></span></label></div>
+        <div class="control-row"><div><strong>全自动回复后自动点赞</strong><small>仅全自动回复成功发送后，对该帖点赞；手动回复和自动草稿不会点赞</small></div><label class="switch"><input id="auto-like" type="checkbox" aria-label="全自动回复后自动点赞"><span></span></label></div>
         <div class="control-row"><div><strong>自动生成回复草稿</strong><small>打开回复框后自动填入一条草稿，不会自动发送</small></div><label class="switch"><input id="auto-draft" type="checkbox"><span></span></label></div>
         <div class="control-row"><div><strong>仅处理中文帖子</strong><small>启用自动草稿时跳过非中文帖子；开启「按帖子语言回复」后不再生效</small></div><label class="switch"><input id="chinese-only" type="checkbox"><span></span></label></div>
         <div class="control-row"><div><strong>按帖子语言回复</strong><small>用帖子被翻译前的原始语言生成回复内容</small></div><label class="switch"><input id="follow-post-language" type="checkbox"><span></span></label></div>
@@ -170,8 +170,9 @@
       <div class="settings-card automation-card">
         <div class="control-row"><div><strong>自动关注</strong><small>只处理当前已显示的用户卡片，不切换页面</small></div><label class="switch"><input id="auto-follow" type="checkbox" aria-label="自动关注"><span></span></label></div>
         <div class="field-grid follow-fields">
-          <label class="field"><span title="粉丝数低于">粉丝数低于</span><input id="follow-max-followers" type="number" min="1" max="1000000" step="1" placeholder="5000"></label>
-          <label class="field"><span title="关注/粉丝 至少（%）">关注/粉丝≥（%）</span><input id="follow-min-ratio" type="number" min="0" max="1000" step="1" placeholder="80"></label>
+          <label class="field"><span title="粉丝数上限（不含）">粉丝数上限</span><input id="follow-max-followers" type="number" min="1" max="1000000" step="1" placeholder="5000"></label>
+          <label class="field"><span title="关注数上限（含）">关注数上限</span><input id="follow-max-following" type="number" min="1" max="1000000" step="1" placeholder="1000000"></label>
+          <label class="field"><span title="关注数至少达到粉丝数的比例">关注/粉丝≥（%）</span><input id="follow-min-ratio" type="number" min="0" max="1000" step="1" placeholder="80"></label>
           <label class="field"><span title="关注间隔（秒）">关注间隔（秒）</span><input id="follow-interval" type="number" min="0.01" max="3600" step="any" placeholder="0.25"></label>
         </div>
         <p class="field-hint">仅关注个人蓝 V，并过滤明显刷粉或广告简介</p>

@@ -102,7 +102,7 @@
       "suggested_key": {
         "default": "Alt+Shift+L"
       },
-      "description": "开关回复时自动点赞"
+      "description": "开关全自动回复后自动点赞"
     },
     "toggle-auto-reply": {
       "suggested_key": {
