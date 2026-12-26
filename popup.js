@@ -48,6 +48,7 @@ const DEFAULTS = {
   followCooldownMinMs: 120000,
   followCooldownMaxMs: 120000,
   followMaxFollowers: 5000,
+  followMaxFollowing: 1000000,
   followMinRatioPercent: 80,
   unfollowMaxPerRun: 50,
   ownHandles: '',
@@ -312,6 +313,7 @@ function fillForm() {
   setDurationValue('human-idle-max', settings.humanIdleMaxMs, 1000);
   setValue('auto-follow', settings.autoFollow);
   setValue('follow-max-followers', settings.followMaxFollowers);
+  setValue('follow-max-following', settings.followMaxFollowing);
   setValue('follow-min-ratio', settings.followMinRatioPercent);
   setValue('unfollow-max-per-run', settings.unfollowMaxPerRun);
   setDurationValue('follow-interval', settings.followIntervalMs, 1000);
@@ -568,6 +570,7 @@ function buildAutomationPatch() {
     humanIdleMaxMs: Math.max(10, seconds('human-idle-max', 600000)),
     autoFollow: $('auto-follow').checked,
     followMaxFollowers: Math.max(1, Math.min(1000000, Math.round(number('follow-max-followers', 5000)))),
+    followMaxFollowing: Math.max(1, Math.min(1000000, Math.round(number('follow-max-following', 1000000)))),
     followMinRatioPercent: Math.max(0, Math.min(1000, Math.round(number('follow-min-ratio', 80)))),
     unfollowMaxPerRun: Math.max(1, Math.min(5000, Math.round(number('unfollow-max-per-run', 50)))),
     followIntervalMs: Math.max(10, Math.min(3600000, seconds('follow-interval', 250))),
@@ -705,7 +708,7 @@ function onSettingChanged(id, group, immediate) {
 
 const AUTO_SAVE_GROUPS = {
   ai: ['ai-provider', 'ai-model', 'ai-count', 'ai-base-url', 'ollama-url', 'ollama-model', 'ai-key', 'system-prompt', 'prompt-template', 'prompt-text', 'temporary-chat', 'follow-post-language'],
-  automation: ['auto-like', 'auto-draft', 'chinese-only', 'reply-language-en', 'reply-language-zh', 'reply-language-ja', 'reply-language-other', 'daily-like-limit', 'daily-reply-limit', 'full-reply-per-run-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-min-ratio', 'follow-interval', 'follow-cooldown-min', 'follow-cooldown-max', 'unfollow-max-per-run'],
+  automation: ['auto-like', 'auto-draft', 'chinese-only', 'reply-language-en', 'reply-language-zh', 'reply-language-ja', 'reply-language-other', 'daily-like-limit', 'daily-reply-limit', 'full-reply-per-run-limit', 'own-handles', 'blocked-user-ids', 'enter-min', 'enter-max', 'after-reply-like-min', 'after-reply-like-max', 'humanize-actions', 'human-action-min', 'human-action-max', 'human-pause-min', 'human-pause-max', 'human-idle-min', 'human-idle-max', 'auto-follow', 'follow-max-followers', 'follow-max-following', 'follow-min-ratio', 'follow-interval', 'follow-cooldown-min', 'follow-cooldown-max', 'unfollow-max-per-run'],
   display: ['theme-mode', 'font-scale', 'leaderboard-enabled', 'leaderboard-count', 'heat-window-minutes', 'stalled-threshold', 'trending-threshold', 'viral-threshold', 'high-reply-rate', 'high-retweet-rate', 'high-like-rate', 'badge-style'],
 };
 

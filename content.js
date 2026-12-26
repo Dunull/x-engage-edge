@@ -54,6 +54,7 @@
     followCooldownMinMs: 120000,
     followCooldownMaxMs: 120000,
     followMaxFollowers: 5000,
+    followMaxFollowing: 1000000,
     followMinRatioPercent: 80,
     unfollowMaxPerRun: 50,
     ownHandles: '',
@@ -242,7 +243,7 @@
     } else if (message.type === 'XEE_COMMAND') {
       handleCommand(message.command);
     } else if (message.type === 'XEE_COMMAND_NOTICE') {
-      const label = message.command === 'toggle-auto-like' ? '回复时自动点赞' : '自动生成回复草稿';
+      const label = message.command === 'toggle-auto-like' ? '全自动回复后自动点赞' : '自动生成回复草稿';
       showToast(`${label}已${message.value ? '开启' : '关闭'}`, 'info');
     }
   });
@@ -995,11 +996,8 @@
     saveHeatHistorySoon();
   }
 
-  // 估算统计窗口内的浏览速度（结果仍折算为每小时浏览量）：
-  // 1) 帖子发布不足一个统计窗口：平均速度本身就是窗口内速度；
-  // 2) 有足够跨度的浏览量历史：用窗口起点附近的采样点作基线，
-  //    以（浏览量增量 ÷ 采样跨度小时数）估算；
-  // 3) 没有足够历史：回退到原来的「总浏览量 ÷ 发帖时长」。
+  // 估算最近窗口浏览速度。冷启动使用保守的有效年龄（至少一个窗口），
+  // 避免帖子刚发布时除以极短时间导致总浏览速度虚高。
   function recentWindowVelocity(data, totalVelocity) {
     const now = Date.now();
     recordHeatSample(data);
@@ -1028,8 +1026,9 @@
     if (!data || data.views === null || data.views === undefined || !data.createdAt) return null;
     const created = new Date(data.createdAt).getTime();
     if (!Number.isFinite(created)) return null;
-    const hours = Math.max((Date.now() - created) / 3600000, 0.1);
-    const totalVelocity = Number(data.views) / hours;
+    const ageMs = Math.max(Date.now() - created, 0);
+    const coldStartHours = Math.max(heatWindowMs() / 3600000, 1);
+    const totalVelocity = Number(data.views) / Math.max(ageMs / 3600000, coldStartHours);
     const velocity = recentWindowVelocity(data, totalVelocity);
     const views = Number(data.views);
     const engagementRate = views > 0
@@ -1046,7 +1045,7 @@
       + Math.min(rtRatio / 0.5, 1) * 20
       + Math.min(bmRatio / 0.3, 1) * 15,
     ));
-    return { velocity, score, totalVelocity, replyRate, retweetRate, likeRate };
+    return { velocity, score, totalVelocity, views, replies: Number(data.replies || 0), retweets: Number(data.retweets || 0), likes: Number(data.likes || 0), replyRate, retweetRate, likeRate };
   }
 
   // 互动率标签：回复/转推/点赞分别除以浏览量，阈值以百分比在设置中配置。
@@ -1058,16 +1057,17 @@
       return Number.isFinite(configured) && configured >= 0 ? configured : fallback;
     };
     const percent = (rate) => Math.round(rate * 1000) / 10;
+    if (!Number.isFinite(heat.views) || heat.views < 500) return tags;
     const replyThreshold = threshold(settings.highReplyRate, 1);
     const retweetThreshold = threshold(settings.highRetweetRate, 0.5);
     const likeThreshold = threshold(settings.highLikeRate, 3);
-    if (heat.replyRate * 100 >= replyThreshold) {
+    if (heat.replies >= 5 && heat.replyRate * 100 >= replyThreshold) {
       tags.push({ key: 'reply', label: '高讨论', rate: percent(heat.replyRate) });
     }
-    if (heat.retweetRate * 100 >= retweetThreshold) {
+    if (heat.retweets >= 5 && heat.retweetRate * 100 >= retweetThreshold) {
       tags.push({ key: 'retweet', label: '高传播', rate: percent(heat.retweetRate) });
     }
-    if (heat.likeRate * 100 >= likeThreshold) {
+    if (heat.likes >= 5 && heat.likeRate * 100 >= likeThreshold) {
       tags.push({ key: 'like', label: '高喜爱', rate: percent(heat.likeRate) });
     }
     return tags;
@@ -3565,10 +3565,6 @@
       generateComposerDraft(article, editor, { automatic: true, countForAutomation: true })
         .catch((error) => bridgeSend('XEE_LOG', { line: `帖子 ${targetId} 自动生成回复草稿失败：${error.message || String(error)}` }));
     }
-    if (settings.autoLike) {
-      autoLikeReplyTarget(article, editor)
-        .catch((error) => bridgeSend('XEE_LOG', { line: `回复时自动点赞失败：${error.message || String(error)}` }));
-    }
   }
 
   function findReplyArticleForEditor(editor) {
@@ -4697,7 +4693,6 @@
       if (!pageAutomation.autoReplyFull || !article.isConnected) return false;
       activeFullAutoReplyId = tweetId;
 
-      if (flow.likeOrder === 'before' && settings.autoLike) await fullAutoLikeTarget(article);
       if (!pageAutomation.autoReplyFull) return false;
 
       let editor = findReplyComposerForArticle(article);
@@ -4981,7 +4976,7 @@
         createdAt: Date.now(),
         scrollComments: Math.random() < 0.52,
         commentScrollCount: randomBetween(1, 3),
-        likeOrder: Math.random() < 0.5 ? 'before' : 'after',
+        likeOrder: 'after',
         commentCount: 0,
       };
       saveFullReplyFlow(nextFlow);
@@ -5006,9 +5001,8 @@
   const FOLLOW_MAX_EXPANSION_PER_SEED = 40;
   const FOLLOW_FOLLOWER_PAGE_SIZE = 100;
   const FOLLOW_IDLE_RETRY_MS = 45000;
-  // 参考用户提供的 scan_bluev.py：简介含回关/互关关键词的账号优先，
-  // 刷粉/广告类简介直接跳过；筛选条件为 蓝 V、粉丝 < 5000、
-  // 关注数 ≥ 粉丝数的 80%。
+  // 简介含回关/互关关键词的账号优先，刷粉/广告类简介直接跳过；
+  // 粉丝上限、关注上限及关注/粉丝比例均可在自动化设置中调整。
   const FOLLOW_MUTUAL_BIO_RE = /フォロバ|ブルバ|相互|互关|互關|回关|回關|follow\s*back|followback|f4f|follow4follow|folback/i;
   const FOLLOW_SPAM_BIO_RE = /onlyfans|cash\s*app|telegram\s*[:：]|whatsapp\s*[:：]|wechat\s*[:：]|刷粉|买粉|買粉|代刷|免费领|免費領|点击领取|點擊領取|投资理财|投資理財|加密币|加密幣|博彩/i;
 
@@ -5016,15 +5010,18 @@
     const maxRaw = Number(settings.followMaxFollowers);
     const maxFollowers = Number.isFinite(maxRaw) && maxRaw >= 1
       ? Math.min(1000000, Math.floor(maxRaw)) : 5000;
+    const followingMaxRaw = Number(settings.followMaxFollowing);
+    const maxFollowing = Number.isFinite(followingMaxRaw) && followingMaxRaw >= 1
+      ? Math.min(1000000, Math.floor(followingMaxRaw)) : 1000000;
     const ratioRaw = Number(settings.followMinRatioPercent);
     const minRatioPercent = Number.isFinite(ratioRaw) && ratioRaw >= 0
       ? Math.min(1000, ratioRaw) : 80;
-    return { maxFollowers, minRatioPercent, minRatio: minRatioPercent / 100 };
+    return { maxFollowers, maxFollowing, minRatioPercent, minRatio: minRatioPercent / 100 };
   }
 
   function followFilterSummary() {
-    const { maxFollowers, minRatioPercent } = followFilters();
-    return `蓝 V、粉丝 < ${maxFollowers}、关注数 ≥ 粉丝的 ${minRatioPercent}%`;
+    const { maxFollowers, maxFollowing, minRatioPercent } = followFilters();
+    return `蓝 V、粉丝 < ${maxFollowers}、关注数 ≤ ${maxFollowing} 且 ≥ 粉丝的 ${minRatioPercent}%`;
   }
 
   function validHandle(value) {
@@ -5047,6 +5044,9 @@
     }
     if (followers >= filters.maxFollowers) {
       return { ok: false, reason: 'followers-too-many', log: `粉丝数 ${followers} 不少于 ${filters.maxFollowers}` };
+    }
+    if (following > filters.maxFollowing) {
+      return { ok: false, reason: 'following-too-many', log: `关注数 ${following} 超过 ${filters.maxFollowing}` };
     }
     if (following < followers * filters.minRatio) {
       const ratio = Math.round((following / followers) * 100);
